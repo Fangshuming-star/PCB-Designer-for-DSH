@@ -1,5 +1,11 @@
 # 发布到 GitHub（照着做即可）
 
+> **当前状态（2026-12-05）**：已推送到
+> <https://github.com/Fangshuming-star/PCB-Designer-for-DSH>，
+> `main` = `bd96a4b`，标签 `v1.0.0` 已推送。
+> **还剩两步**：① 建 GitHub Release 并上传 `dist/dsh-pcb-forge-1.0.0.tgz`；
+> ② 在 DSH 插件市场提交（填仓库地址 + Release 链接）。
+
 本目录 `pcb-forge-dsh/` 已经是一个**可直接推送的仓库**：`package.json`（含 `dsh.bundle.patch`）、
 `cordis.patch.yml`、`lib/`、`plugin/`、`python/`、`skills/`、`locale/`、`icon.svg`、`docs/DETAIL.md`、
 README/README_en、LICENSE、CHANGELOG、CONTRIBUTING、CI 全在。
@@ -30,9 +36,14 @@ git commit -m "feat: dsh-pcb-forge 1.0.0 — PCB layout agent for DeepSeek Harne
 在 GitHub 网页 **New repository** 建一个空仓库（不要勾 README/gitignore，避免冲突），然后：
 
 ```powershell
-git remote add origin https://github.com/<你的账号>/dsh-pcb-forge.git
+git remote add origin https://github.com/Fangshuming-star/PCB-Designer-for-DSH.git
 git push -u origin main
+git push origin v1.0.0
 ```
+
+> 本机已完成（远端初始只有一个 README，用 `git merge origin/main --allow-unrelated-histories -X ours` 合并后推送）。
+> 注意：这台机器的 `curl`/schannel 取不到凭据，Git 需要 `git config http.sslBackend openssl` 才能走 HTTPS；
+> 推送时调用的 Windows 凭据管理器（GCM）需要放开沙箱管道限制。
 
 ## 4. 发 Release（插件市场一般从这里取包）
 
