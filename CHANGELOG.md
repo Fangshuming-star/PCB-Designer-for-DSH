@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
@@ -40,7 +40,7 @@ All notable changes to this plugin are documented here. The format follows
 - staged via 纳入孔距检查，避免同一网络连续打孔产生 `hole_to_hole`。
 
 ### Tests
-- Python：163 项通过，新增 `test_eda.py`、`test_route_integrity.py`、`test_audit.py`。
+- Python：164 项通过，新增 `test_eda.py`、`test_route_integrity.py`、`test_audit.py`、`test_place_strict.py`。
 - 新增 `docs/LAYOUT.md`、`docs/ROUTE-INTEGRITY.md`、`docs/EDA.md`。
 
 ## [1.4.0] — 2026-12-06

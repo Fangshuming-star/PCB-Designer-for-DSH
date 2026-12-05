@@ -1,4 +1,4 @@
-"""pcb-forge：嘉立创EDA 生态里的「能画、能查、能出图」的 PCB 智能体工具包。
+﻿"""pcb-forge：嘉立创EDA 生态里的「能画、能查、能出图」的 PCB 智能体工具包。
 
 模块地图
 --------
@@ -23,5 +23,5 @@
 """
 from __future__ import annotations
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 __all__ = ["__version__"]
