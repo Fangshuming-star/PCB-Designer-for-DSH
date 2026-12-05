@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "PCB Forge for DeepSeek Harness: a complete PCB layout agent — schematic/netlist intake, auto-placement, A* routing with rip-up, copper pour, 76-rule DRC/DFM, Gerber/KiCad/EasyEDA export, SVG/PNG visual checks, P0–P9 gates, three-reviewer sign-off. Ships 17 pcb_* tools and the pcb-forge skill with a bundled Python engine.",
   "author": "pcb-forge contributors",
@@ -29,6 +29,7 @@
   "icon": "./icon.svg",
   "exports": {
     ".": "./plugin/index.mjs",
+    "./client": "./client.js",
     "./lib/*": "./lib/*",
     "./locale/*.json": "./locale/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -37,13 +38,14 @@
   "files": [
     "plugin",
     "lib",
+    "client.js",
     "python/pcbforge",
     "python/rules",
     "python/examples",
     "python/tests",
     "skills",
     "locale/*.json",
-    "docs/DETAIL.md",
+    "docs",
     "assets",
     "screenshots.json",
     "market",
@@ -60,6 +62,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
     },
     "manifestVersion": 1
   },

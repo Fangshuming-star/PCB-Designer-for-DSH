@@ -1,0 +1,3 @@
+{"ts":"2026-12-05T14:02:19.574Z","tool":"pcb_status","args":{"project":"."},"ok":false,"ms":5,"error":"未找到 Python 3。装 Python 3.10+ 并保证 python/python3 在 PATH，或设置环境变量 PCB_FORGE_PYTHON 指向解释器。"}
+{"ts":"2026-12-05T14:03:29.231Z","tool":"pcb_status","args":{"project":"."},"ok":false,"ms":2,"error":"未找到 Python 3。装 Python 3.10+ 并保证 python/python3 在 PATH，或设置环境变量 PCB_FORGE_PYTHON 指向解释器。"}
+{"ts":"2026-12-05T14:05:32.702Z","tool":"pcb_status","args":{"project":"."},"ok":false,"ms":3,"error":"未找到 Python 3。装 Python 3.10+ 并保证 python/python3 在 PATH，或设置环境变量 PCB_FORGE_PYTHON 指向解释器。"}

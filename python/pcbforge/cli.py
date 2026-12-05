@@ -476,6 +476,82 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_panel(args) -> int:
+    """插件面板的一次性聚合接口：状态 + 规划图 + DRC + 板摘要 + 动作日志。
+
+    单独一条命令返回面板需要的全部数据，避免前端来回请求把宿主卡住。
+    """
+    from . import graph as graphmod
+    p = Project(args.project)
+    gates = {ph: (p.meta.get("gates") or {}).get(ph, {}).get("status") for ph in PHASES}
+    failing = [ph for ph, st in gates.items() if st not in (None, "pass")]
+    board = p.read_board(_lib(p)) if os.path.exists(p.path("board.json")) else None
+    stats = board.stats() if board is not None else None
+
+    drc = {}
+    if os.path.exists(p.path("checks", "drc.json")):
+        d = util.read_json(p.path("checks", "drc.json"), {}) or {}
+        finds = (d.get("findings") or [])[:30]
+        drc = {"counts": d.get("counts") or {}, "summary": d.get("summary") or "",
+               "findings": [{"rule": f.get("rule"), "severity": f.get("severity"),
+                             "message": f.get("message"), "fix": f.get("fix"),
+                             "chapter": f.get("chapter"), "refs": f.get("refs") or []}
+                            for f in finds],
+               "connectivity": d.get("connectivity") or {}}
+
+    fps = []
+    if board is not None:
+        try:
+            for f in sorted(board.footprints, key=lambda x: x.ref):
+                bb = f.courtyard_bbox()
+                fps.append({"ref": f.ref, "value": getattr(f, "value", ""), "fp": f.fp,
+                            "x": round(f.x, 3), "y": round(f.y, 3), "angle": f.angle,
+                            "side": getattr(f, "side", "top"),
+                            "w": round(bb.w, 2), "h": round(bb.h, 2)})
+        except Exception:  # noqa: BLE001
+            pass
+    size = None
+    if board is not None and board.outline:
+        xs = [pt[0] for pt in board.outline]
+        ys = [pt[1] for pt in board.outline]
+        size = [round(max(xs) - min(xs), 2), round(max(ys) - min(ys), 2)]
+    renders = {}
+    for name in ("net-composite.png", "net-front.png", "net-back.png"):
+        if os.path.exists(p.path("renders", name)):
+            renders[name.split("-")[1].split(".")[0]] = name
+
+    actions = []
+    ap = p.path(".pcbforge", "actions.jsonl")
+    if os.path.exists(ap):
+        try:
+            with open(ap, encoding="utf-8") as f:
+                lines = f.readlines()[-40:]
+            actions = [json.loads(x) for x in lines if x.strip()]
+        except Exception:  # noqa: BLE001
+            actions = []
+
+    g = graphmod.plan_graph(p)
+    out = {"ok": True, "project": p.name, "root": p.root, "phase": p.phase,
+           "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
+           "footprints": fps, "drc": drc, "renders": renders, "actions": actions,
+           "graph": {"mermaid": g["mermaid"], "svg": g["svg"], "summary": g["summary"]},
+           "files": {k: os.path.exists(p.path(k)) for k in
+                     ("spec.yaml", "parts.csv", "netlist.json", "board.json",
+                      "checks/drc.json", "release/SHA256-files.json")}}
+    _out(out)
+    return 0
+
+
+def cmd_graph(args) -> int:
+    """生成 P0–P9 规划图（Mermaid 源码 + 自带 SVG），供 CLI/插件 UI 使用。"""
+    from . import graph as graphmod
+    p = Project(args.project)
+    g = graphmod.write_graph(p)
+    _out({"ok": True, "summary": g["summary"], "nodes": g["nodes"],
+          "mermaid": g["mermaid"], "svg": g["svg_path"], "mmd": g["mermaid_path"]})
+    return 0
+
+
 def cmd_rulebook(args) -> int:
     p = Project(args.project)
     rb = get_rulebook((p.meta or {}).get("rulebook_path") or None)
@@ -626,6 +702,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", help="工程总览（阶段/门控/统计）"); p.add_argument("project")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("graph", help="生成规划图（Mermaid + 自带 SVG）"); p.add_argument("project")
+    p.set_defaults(func=cmd_graph)
+
+    p = sub.add_parser("panel", help="插件面板聚合数据（状态/图/DRC/板/动作）"); p.add_argument("project")
+    p.set_defaults(func=cmd_panel)
 
     p = sub.add_parser("phase", help="读/设阶段"); p.add_argument("project")
     p.add_argument("--set", default=""); p.add_argument("--note", default="")

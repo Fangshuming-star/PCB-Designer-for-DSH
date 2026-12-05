@@ -101,6 +101,21 @@ dsh-pcb-forge/
   提交只需在那边加一个 YAML；完整步骤与已备好的条目见 [提交插件市场.md](提交插件市场.md)。
 - 自托管索引（不用审核，立刻可搜）：`market/index.json`，在 Plugins → Discover → Index sources 添加其 raw 地址。
 
+## 右侧栏面板（v1.1）
+
+装好插件并刷新页面后，**右侧栏**会出现一个 **PCB** tab：
+
+- 板子渲染图（顶面 / 底面 / 合成）
+- 指标卡：器件、网络、走线、过孔、DRC error/warn
+- P0–P9 门控色块（绿=过、红=失败、橙=阻塞、灰=未跑）
+- DRC 问题列表（规则名 + 手册章号 + 修法）
+- P0→P9 规划图（Host 生成的 SVG；也可 `python -m pcbforge graph <工程>` 单独出图）
+- AI 最近动作（每次 `pcb_*` 调用的时间/耗时/成败）——来自 `<工程>/.pcbforge/actions.jsonl`
+- 按钮：刷新、跑 DRC
+
+面板会自动跟随**最近一次** `pcb_*` 操作过的工程，不用手填路径。
+设计细节见 [docs/UI-PLAN.md](docs/UI-PLAN.md)。
+
 ## 已知边界（诚实清单）
 
 1. **P3 需要联网**抓原厂数据手册；离线时该门保持 blocked（fail-closed）。
