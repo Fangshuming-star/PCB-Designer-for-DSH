@@ -99,6 +99,33 @@ window.__ModuleLoader__.load({
       return { state, err, busy, view, setView, load, run, tick }
     }
 
+    const STEP_DOC = [
+      ['P0', '需求与规则', 'spec.yaml 八节需求 + 规则来源；缺一项就 blocked'],
+      ['P1', '功能分块', '每块的输入/输出/关键器件/供电，接口必须闭合'],
+      ['P2', '器件选型', 'mpn/footprint/datasheet/value 四件套，缺手册记 warn'],
+      ['P3', '数据手册', '原厂 PDF + sha256；离线时保持 blocked，不假装通过'],
+      ['P4', '原理图/网表', 'KiCad .net / 嘉立创 .enet / CSV 统一成 netlist.json'],
+      ['P5', '封装核对', '网表引脚 ↔ 封装焊盘逐脚，pin1 方向与固定脚'],
+      ['P6', '布局', '聚类→分区→货架→力导向→去耦贴片→连接器贴边'],
+      ['P7', '布线', '距离场+A*+rip-up+降宽；策略与权重在此生效'],
+      ['P8', '检查/评审', '76 条 DRC/DFM + 三视图 + 三评审（fail-closed）'],
+      ['P9', '冻结出图', 'KiCad/epcb/Gerber/BOM + SHA-256 发行清单'],
+    ]
+
+    function Steps({ gates, phase }) {
+      const list = STEP_DOC.map(([id, name, desc]) => {
+        const st = (gates || {})[id] || 'pending'
+        const color = C[st] || C.pending
+        return h('div', { key: id, style: { ...S.item, borderLeftColor: color } },
+          h('div', null, h('b', null, `${id} ${name}`), h('span', { style: { ...S.mono, marginLeft: 8, color } }, st)),
+          h('div', { style: S.muted }, desc))
+      })
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT }, 'PCB Forge 阶段说明（点上方门控可看当前状态）'),
+        h('div', { style: S.mono }, `当前阶段：${phase || '?'}　工程：${'由 pcb_* 工具自动跟随'}`),
+        list)
+    }
+
     function Metrics({ stats, drc }) {
       const s = stats || {}
       const c = (drc && drc.counts) || {}
@@ -190,6 +217,7 @@ window.__ModuleLoader__.load({
         }),
         h(Metrics, { stats: s.stats, drc: s.drc }),
         h(Gates, { gates: s.gates }),
+        h(Steps, { gates: s.gates, phase: s.phase }),
         h(Findings, { drc: s.drc }),
         h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Graph, { svg: s.graph && s.graph.svg })),
         h(Actions, { actions: s.actions }))
@@ -232,20 +260,28 @@ window.__ModuleLoader__.load({
         open ? h(Overlay, { onClose: () => setOpen(false) }) : null)
     }
 
+    function PcbIcon() {
+      return h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
+        h('path', { d: 'M2 2h5v2H4v3H2V2zm12 0v5h-2V4H9V2h5zM2 14v-5h2v3h3v2H2zm12 0H9v-2h3V9h2v5zm-8-6h4v1.6H6V8z' }))
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
-        const reg = (slot, comp, key) => {
-          try {
-            ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, key: key || 'pcb-forge' }, comp))
-          } catch {
-            /* 该插槽不存在时忽略，其它入口仍可用 */
-          }
+        // 与 dsh-context / IG5 相同的形态：左侧导航条目 + main 整页
+        try {
+          ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist', id: 'pcb-forge', order: 56,
+            label: () => 'PCB Forge',
+          }, PcbIcon))
+        } catch {
+          /* ignore */
         }
-        // 三处入口：右侧栏 tab（有则用）、标题、输入框 dock 按钮（兜底，必然可见）
-        reg('sidebar.right.pane.tab', Panel)
-        reg('sidebar.right.pane.tab.title', Title)
-        reg('conversation.composer.dock', DockButton, 'pcb-forge-dock')
+        try {
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'pcb-forge' }, Panel))
+        } catch {
+          /* ignore */
+        }
       },
     }
   },
