@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PCB Forge",
+    "description": "Draw real PCBs in DeepSeek Harness: netlist intake, auto-placement, A* routing with rip-up, ground pour, 76-rule DRC/DFM, Gerber/KiCad/EasyEDA export, visual checks and P0–P9 gates.",
+    "detail": "docs/DETAIL.md"
+  }
+}

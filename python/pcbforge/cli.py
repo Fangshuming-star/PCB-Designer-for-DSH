@@ -1,0 +1,679 @@
+"""命令行入口：`python -m pcbforge <command> [args]`。
+
+设计约定
+--------
+* 所有命令都接受工程目录；输出同时写 `checks/*.json`（机器可读）与 `reports/*.md`（人读）。
+* 退出码：0 通过 / 1 有失败 / 2 参数或前置条件错 / 3 需要人工确认。
+* **没有 --force**：越门只能人工改 `project.json` 并在 `reports/` 留痕。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any
+
+from . import (dfm, drc, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
+               netlist, place, pour, render, report, review, route, rules, stackup,
+               util, yamlish)
+from .project import PHASES, Project, create_project
+from .rulebook import get_rulebook
+
+
+def _rule_set(proj: Project) -> rules.RuleSet:
+    spec = proj.read_spec()
+    fab = (spec.get("targets") or {}).get("fab") or spec.get("fab") or "jlc-2l"
+    rs = rules.RuleSet.default(fab)
+    merged = (spec.get("targets") or {}).get("netclasses") or {}
+    for name, val in merged.items():
+        if isinstance(val, dict):
+            val.setdefault("name", name)
+            rs.netclasses[name] = rules.NetClass.from_dict(val)
+    return rs
+
+
+def _lib(proj: Project):
+    lib = footprints.builtin()
+    lib.load_dir(proj.path("footprints"))
+    return lib
+
+
+def _is_gnd_net(name: str) -> bool:
+    import re
+    return bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", str(name or "")))
+
+
+def _out(data: dict, as_json: bool = True) -> None:
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print(data)
+
+
+# --------------------------------------------------------------------------- #
+# 命令实现
+# --------------------------------------------------------------------------- #
+def cmd_init(args) -> int:
+    spec = None
+    if not args.empty:
+        from .plan import spec_template
+        spec = spec_template(args.name or os.path.basename(args.project))
+    p = create_project(args.project, args.name or "", spec)
+    util.write_text(p.path("reports", "README.md"),
+                    "# 工程说明\n\n1. 改 spec.yaml（需求/分块/约束）\n"
+                    "2. 填 parts.csv（选型）\n3. 放 netlist（KiCad .net / .enet / CSV）\n"
+                    "4. 依次跑 place → route → pour → drc → export\n")
+    print(json.dumps({"ok": True, "project": p.root, "phase": p.phase}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_plan(args) -> int:
+    p = Project(args.project)
+    spec = p.read_spec()
+    if not spec:
+        return _fail("缺 spec.yaml；先 `pcbforge init <proj>`")
+    from .plan import check_blocks, plan_markdown
+    util.write_text(p.path("reports", "plan.md"), plan_markdown(spec))
+    res = check_blocks(spec)
+    util.write_json(p.path("checks", "plan.json"), res)
+    g0, g1 = p.gate("P0"), p.gate("P1")
+    out = {"ok": res["ok"] and g0.ok and g1.ok, "blocks": res,
+           "gates": {"P0": g0.as_dict(), "P1": g1.as_dict()}}
+    _out(out)
+    return 0 if out["ok"] else 1
+
+
+def cmd_select(args) -> int:
+    p = Project(args.project)
+    parts = p.read_parts()
+    if not parts:
+        return _fail("缺 parts.csv")
+    from .netlist import parts_contract
+    probs = parts_contract(parts)
+    util.write_json(p.path("checks", "parts.json"), {"count": len(parts), "problems": probs})
+    bom = ["| 位号 | 型号 | 值 | 封装 | 手册 | 风险 |", "|---|---|---|---|---|---|"]
+    for ref, c in sorted(parts.items()):
+        bom.append(f"| {ref} | {c.mpn} | {c.value} | {c.footprint} | {c.datasheet} | "
+                   f"{c.props.get('risk', '')} |")
+    util.write_text(p.path("reports", "bom.md"), "\n".join(bom) + "\n")
+    g2 = p.gate("P2")
+    _out({"ok": g2.ok, "parts": len(parts), "problems": probs, "gate": g2.as_dict()})
+    return 0 if g2.ok else 1
+
+
+def cmd_netlist(args) -> int:
+    p = Project(args.project)
+    nl = netlist.load_netlist(args.source)
+    probs = nl.validate()
+    nl.save(p.path("netlist.json"))
+    util.write_json(p.path("checks", "netlist.json"),
+                    {"summary": nl.summary(), "problems": probs})
+    _out({"ok": not any(p2["level"] == "error" for p2 in probs),
+          "summary": nl.summary(), "problems": probs[:20]})
+    return 0 if not any(x["level"] == "error" for x in probs) else 1
+
+
+def cmd_board(args) -> int:
+    p = Project(args.project)
+    spec = p.read_spec()
+    lib = _lib(p)
+    nl = None
+    if os.path.exists(p.path("netlist.json")):
+        nl = netlist._from_netlist_dict(p.read_json("netlist.json", {}))
+    parts = p.read_parts()
+    # 叠层
+    targets = spec.get("targets") or {}
+    layers = int(targets.get("layers") or 2)
+    thickness = float(targets.get("thickness_mm") or 1.6)
+    st = stackup.preset_stackup(f"{layers}L-{thickness:g}") if f"{layers}L-{thickness:g}" in \
+        stackup.STACK_PRESETS else model.Stackup.simple(layers, thickness)
+    # 板框
+    mech = spec.get("mechanical") or {}
+    size = mech.get("size_mm") or [0, 0]
+    b = model.Board(name=p.name, stackup=st)
+    refs = set(parts) | (set(nl.components) if nl else set())
+    for ref in sorted(refs):
+        comp = parts.get(ref) or (nl.components.get(ref) if nl else None)
+        fp = (comp.footprint if comp else "") or "GEN-1"
+        value = comp.value if comp else ""
+        mpn = comp.mpn if comp else ""
+        try:
+            lib.resolve(fp, 2)
+        except KeyError:
+            pass
+        b.add_footprint(ref, fp, 0.0, 0.0, value=value, mpn=mpn, lib=lib)
+    if nl:
+        for ref, pinmap in nl.pin_map().items():
+            f = b.fp(ref)
+            if f:
+                f.pads = dict(pinmap)
+        b.nets = {n: len(v) for n, v in nl.nets.items()}
+    # 尺寸：spec 给了就用，没给按器件面积估
+    w, h = float(size[0] or 0), float(size[1] or 0)
+    if w <= 1 or h <= 1:
+        w, h = place.suggest_board_size(b, None, margin=3.0)
+    b.outline = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+    b.corners_radius = float(mech.get("corner_radius") or 0.0)
+    # 安装孔
+    if mech.get("mounting", "4×M3"):
+        inset = 3.0
+        for (x, y) in ((inset, inset), (w - inset, inset), (inset, h - inset),
+                       (w - inset, h - inset)):
+            b.holes.append(model.Hole(x, y, 3.2, role="mount"))
+    b.rules = {"fab": (targets.get("fab") or "jlc-2l"),
+               "impedance_table": stackup.impedance_table(st) if targets.get("impedance") else []}
+    # 只要有网络类声明了阻抗目标，就必须有阻抗-线宽表（手册第 2 章：出图前三件套之一）
+    rs0 = _rule_set(p)
+    if any((nc.impedance or nc.diff_impedance) for nc in rs0.netclasses.values()):
+        table = stackup.impedance_table(st)
+        b.rules["impedance"] = table
+        b.meta["impedance_table"] = table
+    p.save_board(b)
+    util.write_json(p.path("checks", "board-build.json"),
+                    {"footprints": len(b.footprints), "nets": len(b.nets),
+                     "size": [w, h], "layers": layers, "problems": b.problems})
+    _out({"ok": True, "board": p.path("board.json"), "size": [round(w, 2), round(h, 2)],
+          "footprints": len(b.footprints), "nets": len(b.nets), "problems": b.problems})
+    return 0
+
+
+def cmd_datasheet(args) -> int:
+    p = Project(args.project)
+    man = p.read_json("datasheets/manifest.json", {}) or {"schema": "pcbforge/datasheets/1",
+                                                         "parts": {}}
+    if args.action == "add":
+        man["parts"][args.part] = {"url": args.url or "", "status": "added",
+                                   "at": util.now_iso(), "sha256": ""}
+        if args.url and args.url.startswith("http"):
+            os.makedirs(p.path("datasheets"), exist_ok=True)
+            import urllib.request
+            try:
+                with urllib.request.urlopen(args.url, timeout=30) as r:
+                    data = r.read()
+                pdf = p.path("datasheets", f"{args.part}.pdf")
+                with open(pdf, "wb") as f:
+                    f.write(data)
+                man["parts"][args.part].update(
+                    {"status": "downloaded", "sha256": util.sha256_bytes(data),
+                     "bytes": len(data), "file": f"datasheets/{args.part}.pdf"})
+            except Exception as e:  # noqa: BLE001
+                man["parts"][args.part]["status"] = "needs_vision"
+                man["parts"][args.part]["error"] = str(e)
+        util.write_json(p.path("datasheets", "manifest.json"), man)
+    out = {"ok": True, "parts": man.get("parts"), "gate": p.gate("P3").as_dict()}
+    _out(out)
+    return 0
+
+
+def cmd_place(args) -> int:
+    p = Project(args.project)
+    rs = _rule_set(p)
+    lib = _lib(p)
+    b = p.read_board(lib)
+    if b is None:
+        return _fail("缺 board.json（先跑 board）")
+    rep = place.auto_place(b, rs, place.PlaceOptions(margin=args.margin, gap=args.gap,
+                                                    iterations=args.iterations))
+    p.save_board(b)
+    util.write_json(p.path("checks", "place.json"), rep)
+    g = p.gate("P6")
+    _out({"ok": rep.get("ok") and g.ok, "place": {k: rep.get(k) for k in
+                                                  ("hpwl_before", "hpwl_after", "overlaps",
+                                                   "decoupled", "relocated")},
+          "gate": g.as_dict()})
+    return 0 if (rep.get("ok") and g.ok) else 1
+
+
+def cmd_route(args) -> int:
+    p = Project(args.project)
+    rs = _rule_set(p)
+    lib = _lib(p)
+    b = p.read_board(lib)
+    if b is None:
+        return _fail("缺 board.json")
+    cleared = 0
+    if not getattr(args, "keep", False) and (b.tracks or b.vias):
+        cleared = len(b.tracks) + len(b.vias)
+        b.tracks.clear()
+        b.vias.clear()
+        for z in b.zones:
+            z.filled = []
+        p.journal("unroute", {"cleared": cleared})
+    opts = route.RouteOptions(res=args.res, ripup=not args.no_ripup, angle45=not args.no_45)
+    st = route.route_board(b, rs, opts)
+    st["cleared_before"] = cleared
+    # ---- DRC 自修复：只针对「间距类」error，拆掉相关网络重布，逐轮加余量 ----
+    repairs = []
+    for attempt in range(2):
+        if getattr(args, "no_repair", False):
+            break
+        d = drc.run(b, rs)
+        viol = [f for f in d.get("findings") or []
+                if f.get("severity") == "error" and str(f.get("rule", "")).startswith("clearance")]
+        if not viol:
+            break
+        nets = set()
+        for f in viol:
+            for r in f.get("refs") or []:
+                if r in b.nets and not _is_gnd_net(r):
+                    nets.add(r)
+        if not nets:
+            break
+        before = len(b.tracks)
+        b.tracks = [t for t in b.tracks if t.net not in nets]
+        b.vias = [v for v in b.vias if v.net not in nets]
+        for z in b.zones:
+            z.filled = []
+        sub = route.RouteOptions(res=args.res, ripup=not args.no_ripup,
+                                 angle45=not args.no_45,
+                                 clr_margin=0.06 * (attempt + 1),
+                                 only_nets=tuple(sorted(nets)))
+        st2 = route.route_board(b, rs, sub)
+        repairs.append({"round": attempt + 1, "nets": sorted(nets),
+                        "removed": before - len(b.tracks) + len(nets) * 0,
+                        "rerouted_ok": st2.get("ok"),
+                        "failed": st2.get("nets_failed")})
+        p.journal("drc_repair", repairs[-1])
+    if repairs:
+        st["repair_rounds"] = repairs
+    # 最终以「连通性」判定布通，而不是各轮结果的并集（重布可能已修好）
+    from .drc import connectivity_report
+    conn = connectivity_report(b)
+    failed = sorted(n for n, info in conn.items()
+                    if info["clusters"] > 1 and not (opts.gnd_by_pour and _is_gnd_net(n)))
+    st["nets_failed"] = failed
+    st["nets_connected"] = sorted(n for n in conn)
+    st["ok"] = not failed
+    p.save_board(b)
+    util.write_json(p.path("checks", "route.json"), st)
+    g = p.gate("P7")
+    _out({"ok": st.get("ok") and g.ok, "route": st, "gate": g.as_dict()})
+    return 0 if (st.get("ok") and g.ok) else 1
+
+
+def cmd_pour(args) -> int:
+    p = Project(args.project)
+    rs = _rule_set(p)
+    b = p.read_board(_lib(p))
+    if b is None:
+        return _fail("缺 board.json")
+    rep = pour.pour_all(b, rs, stitch=not args.no_stitch, spacing=args.spacing)
+    p.save_board(b)
+    util.write_json(p.path("checks", "pour.json"), rep)
+    _out({"ok": True, "pour": rep})
+    return 0
+
+
+def cmd_drc(args) -> int:
+    p = Project(args.project)
+    rs = _rule_set(p)
+    b = p.read_board(_lib(p))
+    if b is None:
+        return _fail("缺 board.json")
+    nl = netlist._from_netlist_dict(p.read_json("netlist.json", {})) \
+        if os.path.exists(p.path("netlist.json")) else None
+    parts = p.read_parts() or None
+    res = drc.run(b, rs, netlist=nl, parts=parts,
+                  waivers=(p.read_spec().get("waivers") or []))
+    util.write_json(p.path("checks", "drc.json"), res)
+    # DFM 一并算
+    d = dfm.dfm_summary(b, rs)
+    cost = dfm.cost_estimate(b, rs, qty=int((p.read_spec().get("cost") or {}).get("qty") or 5))
+    util.write_json(p.path("checks", "dfm.json"), {"summary": d, "cost": cost,
+                                                   "panel": dfm.panelize(b)})
+    route_st = p.read_json("checks/route.json", None)
+    place_st = p.read_json("checks/place.json", None)
+    report.write_reports(p, b, res, route=route_st, place=place_st, dfm=d,
+                         reviews=p.read_json("reviews/merged.json", None))
+    out = {"ok": res["ok"], "drc": {"counts": res["counts"], "summary": res["summary"]},
+           "dfm": {"ok": d["ok"], "min_track": d["min_track_mm"],
+                   "min_pad_clearance": d["min_pad_clearance_mm"]},
+           "report": p.path("reports", "last.md")}
+    _out(out)
+    return 0 if res["ok"] else 1
+
+
+def cmd_render(args) -> int:
+    p = Project(args.project)
+    b = p.read_board(_lib(p))
+    if b is None:
+        return _fail("缺 board.json")
+    findings = (p.read_json("checks/drc.json", None) or {}).get("findings") or []
+    out = render.render_views(b, p.path("renders"), findings)
+    util.write_json(p.path("checks", "render.json"), out)
+    ok = all(v["valid"].get("ok") for v in out.values())
+    _out({"ok": ok, "views": {k: v["valid"] for k, v in out.items()}})
+    return 0 if ok else 1
+
+
+def cmd_export(args) -> int:
+    p = Project(args.project)
+    b = p.read_board(_lib(p))
+    if b is None:
+        return _fail("缺 board.json")
+    rs = _rule_set(p)
+    what = set((args.what or "kicad,gerber,easyeda").split(","))
+    out: dict[str, Any] = {}
+    exp = p.path("export")
+    os.makedirs(exp, exist_ok=True)
+    if "kicad" in what:
+        path = os.path.join(exp, f"{b.name}.kicad_pcb")
+        emit_kicad.write_kicad(b, path)
+        out["kicad"] = {"path": path, **emit_kicad.verify_export(b, path)}
+    if "gerber" in what:
+        man = emit_gerber.write_gerber(b, os.path.join(exp, "gerber"), rs)
+        out["gerber"] = {"dir": os.path.join(exp, "gerber"),
+                         **emit_gerber.verify_gerber(b, os.path.join(exp, "gerber"), man),
+                         "files": len(man.get("files") or {})}
+    if "easyeda" in what:
+        path = os.path.join(exp, f"{b.name}.epcb")
+        emit_easyeda.write_easyeda(b, path)
+        out["easyeda"] = {"path": path, **emit_easyeda.verify_epcb(b, path),
+                          "note": "原生 .epcb 为 beta：格式按官方 V3 规范生成，"
+                                  "未在桌面 EDA 内实测；导入请优先用 KiCad 文件"}
+    if "bom" in what or True:
+        util.write_text(os.path.join(exp, "bom.csv"), dfm.bom_csv(b))
+        util.write_text(os.path.join(exp, "cpl.csv"), dfm.cpl_csv(b))
+        out["bom"] = {"bom": os.path.join(exp, "bom.csv"),
+                      "cpl": os.path.join(exp, "cpl.csv")}
+    ok = all(v.get("ok", True) for k, v in out.items() if isinstance(v, dict))
+    util.write_json(p.path("checks", "export.json"), out)
+    _out({"ok": ok, "export": out})
+    return 0 if ok else 1
+
+
+def cmd_review(args) -> int:
+    p = Project(args.project)
+    if args.action == "init":
+        roles = list(review.REQUIRED) if args.role == "all" else [args.role]
+        out = {r: review.init_review(p, r, args.reviewer or "") for r in roles}
+        _out({"ok": True, "created": list(out)})
+        return 0
+    if args.action == "merge":
+        res = review.merge(p, None if args.role == "all" else [args.role])
+        _out(res)
+        return 0 if res["ok"] else 1
+    if args.action == "checklist":
+        print(review.checklist_markdown(args.role))
+        return 0
+    if args.action == "submit":
+        payload = util.read_json(args.file, None)
+        if not payload:
+            return _fail(f"读不到评审 JSON：{args.file}")
+        res = review.submit(p, args.role, payload)
+        _out(res)
+        return 0 if res["ok"] else 1
+    return _fail("未知 review 动作")
+
+
+def cmd_gate(args) -> int:
+    p = Project(args.project)
+    phases = PHASES if args.phase in ("all", None) else [args.phase.upper()]
+    out = {}
+    for ph in phases:
+        out[ph] = p.gate(ph).as_dict()
+    ok = all(v["ok"] for v in out.values())
+    _out({"ok": ok, "gates": out})
+    return 0 if ok else 1
+
+
+def cmd_phase(args) -> int:
+    p = Project(args.project)
+    if args.set:
+        p.set_phase(args.set.upper(), note=args.note or "")
+    _out({"ok": True, "phase": p.phase, "history": len(p.meta.get("phase_history") or [])})
+    return 0
+
+
+def cmd_journal(args) -> int:
+    p = Project(args.project)
+    events = p.journal_read()
+    _out({"ok": True, "events": len(events), "tail": events[-args.tail:]})
+    return 0
+
+
+def cmd_checkpoint(args) -> int:
+    p = Project(args.project)
+    if args.restore:
+        _out(p.restore(args.restore))
+        return 0
+    path = p.checkpoint(args.label or "")
+    _out({"ok": True, "checkpoint": path, "all": p.checkpoints()})
+    return 0
+
+
+def cmd_freeze(args) -> int:
+    p = Project(args.project)
+    man = p.freeze()
+    ver = p.verify_freeze()
+    _out({"ok": ver["ok"], "files": len(man.get("files") or {}), "verify": ver})
+    return 0 if ver["ok"] else 1
+
+
+def cmd_verify(args) -> int:
+    p = Project(args.project)
+    ver = p.verify_freeze()
+    gates = {ph: p.gate(ph).as_dict() for ph in ("P8", "P9")}
+    _out({"ok": ver["ok"], "release": ver, "gates": gates})
+    return 0 if ver["ok"] else 1
+
+
+def cmd_status(args) -> int:
+    """工程总览：阶段、门控状态、统计、检查点。给人和插件一个「先看这里」的入口。"""
+    p = Project(args.project)
+    gates = {ph: (p.meta.get("gates") or {}).get(ph, {}).get("status") for ph in PHASES}
+    b = p.read_board(_lib(p)) if os.path.exists(p.path("board.json")) else None
+    stats = b.stats() if b is not None else None
+    failing = [ph for ph, st in gates.items() if st not in (None, "pass")]
+    out = {"ok": True, "healthy": not failing, "project": p.name, "root": p.root,
+           "phase": p.phase, "gates": gates, "failing_gates": failing, "stats": stats,
+           "checkpoints": len(p.checkpoints()),
+           "has": {k: os.path.exists(p.path(k)) for k in
+                   ("spec.yaml", "parts.csv", "netlist.json", "board.json",
+                    "design.json", "release/SHA256-files.json")}}
+    _out(out)
+    return 0
+
+
+def cmd_rulebook(args) -> int:
+    p = Project(args.project)
+    rb = get_rulebook((p.meta or {}).get("rulebook_path") or None)
+    if not rb.available:
+        _out({"ok": False, "error": "手册不可用：设置 project.json.rulebook_path 或环境变量 "
+                                    "PCB_FORGE_RULEBOOK 指向 rulebook 目录"})
+        return 2
+    if args.action == "search":
+        _out({"ok": True, "root": rb.root, "hits": rb.search(args.keyword or "")})
+        return 0
+    if args.action == "chapter":
+        res = rb.chapter(args.chapter or 1)
+        if args.full:
+            print(res.get("text", ""))
+            return 0 if res.get("ok") else 1
+        res.pop("text", None)
+        _out(res)
+        return 0 if res.get("ok") else 1
+    if args.action == "ack":
+        _out(rb.ack(p))
+        return 0
+    _out(rb.integrity())
+    return 0
+
+
+def cmd_bridge(args) -> int:
+    from . import bridge
+    if args.action == "health":
+        _out(bridge.health())
+    elif args.action == "probe":
+        _out(bridge.probe())
+    elif args.action == "dump":
+        _out(bridge.dump_pcb(args.project or "."))
+    elif args.action == "drc":
+        _out(bridge.run_drc())
+    elif args.action == "shot":
+        _out(bridge.shot(args.project or ".", args.name or "easyeda-pcb.png"))
+    elif args.action == "exec":
+        _out(bridge.exec_js(args.code or "", yes=args.yes))
+    elif args.action == "apply":
+        ops = util.read_json(args.file or "", []) or []
+        _out(bridge.apply_ops(ops, yes=args.yes))
+    else:
+        _out(bridge.status())
+    return 0
+
+
+def cmd_report(args) -> int:
+    p = Project(args.project)
+    b = p.read_board(_lib(p))
+    d = p.read_json("checks/drc.json", None) or {"ok": False, "counts": {}, "summary": "未跑 DRC"}
+    res = report.write_reports(p, b, d,
+                               route=p.read_json("checks/route.json", None),
+                               place=p.read_json("checks/place.json", None),
+                               dfm=(p.read_json("checks/dfm.json", None) or {}).get("summary"),
+                               reviews=p.read_json("reviews/merged.json", None))
+    _out({"ok": True, **res})
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from .mcp_server import serve
+    serve()
+    return 0
+
+
+def cmd_demo(args) -> int:
+    from .demo import build_demo
+    res = build_demo(args.dir)
+    _out(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_version(args) -> int:
+    from . import __version__
+    _out({"version": __version__, "python": sys.version.split()[0],
+          "fab_profiles": sorted(stackup.FAB_PROFILES)})
+    return 0
+
+
+def _fail(msg: str) -> int:
+    print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+    return 2
+
+
+# --------------------------------------------------------------------------- #
+# 参数
+# --------------------------------------------------------------------------- #
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="pcbforge", description="PCB 自动绘制智能体")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="建工程"); p.add_argument("project")
+    p.add_argument("--name", default=""); p.add_argument("--empty", action="store_true")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("plan", help="P0/P1：需求与分块"); p.add_argument("project")
+    p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("select", help="P2：选型契约"); p.add_argument("project")
+    p.set_defaults(func=cmd_select)
+
+    p = sub.add_parser("netlist", help="导入网表"); p.add_argument("project")
+    p.add_argument("--from", dest="source", required=True); p.set_defaults(func=cmd_netlist)
+
+    p = sub.add_parser("board", help="生成 board.json"); p.add_argument("project")
+    p.set_defaults(func=cmd_board)
+
+    p = sub.add_parser("datasheet", help="P3：数据手册"); p.add_argument("project")
+    p.add_argument("action", choices=["add", "list"]); p.add_argument("--part", default="")
+    p.add_argument("--url", default=""); p.set_defaults(func=cmd_datasheet)
+
+    p = sub.add_parser("place", help="自动布局"); p.add_argument("project")
+    p.add_argument("--margin", type=float, default=1.0)
+    p.add_argument("--gap", type=float, default=0.35)
+    p.add_argument("--iterations", type=int, default=240)
+    p.set_defaults(func=cmd_place)
+
+    p = sub.add_parser("route", help="自动布线"); p.add_argument("project")
+    p.add_argument("--res", type=float, default=0.1)
+    p.add_argument("--no-ripup", action="store_true"); p.add_argument("--no-45", action="store_true")
+    p.add_argument("--keep", action="store_true", help="保留已有走线（默认先清空重布）")
+    p.add_argument("--no-repair", action="store_true", help="关闭 DRC 自修复重布")
+    p.set_defaults(func=cmd_route)
+
+    p = sub.add_parser("pour", help="铺铜/缝合孔"); p.add_argument("project")
+    p.add_argument("--spacing", type=float, default=4.0)
+    p.add_argument("--no-stitch", action="store_true"); p.set_defaults(func=cmd_pour)
+
+    p = sub.add_parser("drc", help="DRC + DFM + 报告"); p.add_argument("project")
+    p.set_defaults(func=cmd_drc)
+
+    p = sub.add_parser("render", help="渲染 front/back/composite"); p.add_argument("project")
+    p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("export", help="导出 kicad/gerber/easyeda/bom"); p.add_argument("project")
+    p.add_argument("--what", default="kicad,gerber,easyeda,bom")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("review", help="三评审"); p.add_argument("project")
+    p.add_argument("action", choices=["init", "merge", "checklist", "submit"])
+    p.add_argument("--role", default="all", choices=["all", "pcb", "manufacturing", "project"])
+    p.add_argument("--reviewer", default=""); p.add_argument("--file", default="")
+    p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser("gate", help="阶段门控"); p.add_argument("project")
+    p.add_argument("phase", nargs="?", default="all"); p.set_defaults(func=cmd_gate)
+
+    p = sub.add_parser("status", help="工程总览（阶段/门控/统计）"); p.add_argument("project")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("phase", help="读/设阶段"); p.add_argument("project")
+    p.add_argument("--set", default=""); p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_phase)
+
+    p = sub.add_parser("journal", help="事件日志"); p.add_argument("project")
+    p.add_argument("--tail", type=int, default=20); p.set_defaults(func=cmd_journal)
+
+    p = sub.add_parser("checkpoint", help="检查点/恢复"); p.add_argument("project")
+    p.add_argument("--label", default=""); p.add_argument("--restore", default="")
+    p.set_defaults(func=cmd_checkpoint)
+
+    p = sub.add_parser("freeze", help="发行冻结"); p.add_argument("project")
+    p.set_defaults(func=cmd_freeze)
+
+    p = sub.add_parser("verify", help="校验发行清单"); p.add_argument("project")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("rulebook", help="内置手册检索"); p.add_argument("project")
+    p.add_argument("action", choices=["search", "chapter", "ack", "integrity"])
+    p.add_argument("--keyword", default=""); p.add_argument("--chapter", type=int, default=1)
+    p.add_argument("--full", action="store_true"); p.set_defaults(func=cmd_rulebook)
+
+    p = sub.add_parser("bridge", help="嘉立创EDA 桥接（PC）"); p.add_argument("project", nargs="?")
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["status", "health", "probe", "dump", "drc", "shot", "exec", "apply"])
+    p.add_argument("--code", default=""); p.add_argument("--file", default="")
+    p.add_argument("--name", default=""); p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_bridge)
+
+    p = sub.add_parser("report", help="生成报告"); p.add_argument("project")
+    p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("demo", help="生成并跑通示例工程"); p.add_argument("dir", nargs="?",
+                                                                        default="examples/demo-buck")
+    p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser("mcp", help="以 MCP stdio 运行"); p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser("version", help="版本"); p.set_defaults(func=cmd_version)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

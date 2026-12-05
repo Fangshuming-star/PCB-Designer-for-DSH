@@ -1,0 +1,1000 @@
+{
+  "schema": "pcbforge/rules/1",
+  "fab_profiles": {
+    "jlc-1l": {
+      "key": "jlc-1l",
+      "name": "嘉立创 单面板（1 层）",
+      "layers": [
+        1
+      ],
+      "min_track": 0.1524,
+      "min_clearance": 0.1524,
+      "min_via_drill": 0.3,
+      "min_via_size": 0.6,
+      "min_annular": 0.15,
+      "min_hole_to_hole": 0.5,
+      "edge_clearance": 0.3,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": false,
+      "note": "常规 6/6 mil；不推荐用于有阻抗要求的信号",
+      "source": "JLCPCB Rigid PCB Capabilities (2026)"
+    },
+    "jlc-2l": {
+      "key": "jlc-2l",
+      "name": "嘉立创 双面板（2 层，默认）",
+      "layers": [
+        2
+      ],
+      "min_track": 0.127,
+      "min_clearance": 0.127,
+      "min_via_drill": 0.3,
+      "min_via_size": 0.6,
+      "min_annular": 0.15,
+      "min_hole_to_hole": 0.5,
+      "edge_clearance": 0.3,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": false,
+      "note": "5/5 mil 常规；极限 4/4 mil 需确认",
+      "source": "JLCPCB Rigid PCB Capabilities (2026)"
+    },
+    "jlc-4l": {
+      "key": "jlc-4l",
+      "name": "嘉立创 四层板",
+      "layers": [
+        4
+      ],
+      "min_track": 0.0889,
+      "min_clearance": 0.0889,
+      "min_via_drill": 0.2,
+      "min_via_size": 0.45,
+      "min_annular": 0.13,
+      "min_hole_to_hole": 0.5,
+      "edge_clearance": 0.3,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": true,
+      "note": "3.5/3.5 mil；阻抗控制 ±10%；0.2 mm 机械孔",
+      "source": "JLCPCB Rigid PCB Capabilities (2026)"
+    },
+    "jlc-6l": {
+      "key": "jlc-6l",
+      "name": "嘉立创 六层板",
+      "layers": [
+        6
+      ],
+      "min_track": 0.0889,
+      "min_clearance": 0.0889,
+      "min_via_drill": 0.2,
+      "min_via_size": 0.45,
+      "min_annular": 0.13,
+      "min_hole_to_hole": 0.5,
+      "edge_clearance": 0.3,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": true,
+      "note": "3.5/3.5 mil；建议每个信号层邻接完整平面",
+      "source": "JLCPCB Rigid PCB Capabilities (2026)"
+    },
+    "jlc-hdi": {
+      "key": "jlc-hdi",
+      "name": "嘉立创 HDI（1–3 阶）",
+      "layers": [
+        4,
+        6,
+        8,
+        10,
+        12
+      ],
+      "min_track": 0.0762,
+      "min_clearance": 0.0762,
+      "min_via_drill": 0.1,
+      "min_via_size": 0.3,
+      "min_annular": 0.1,
+      "min_hole_to_hole": 0.4,
+      "edge_clearance": 0.25,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": true,
+      "note": "3/3 mil；激光微孔 0.075–0.15 mm；埋孔 0.15–0.55 mm",
+      "source": "JLCPCB HDI capability (2026)"
+    },
+    "generic": {
+      "key": "generic",
+      "name": "通用保守档（不明板厂）",
+      "layers": [
+        1,
+        2
+      ],
+      "min_track": 0.2,
+      "min_clearance": 0.2,
+      "min_via_drill": 0.3,
+      "min_via_size": 0.6,
+      "min_annular": 0.2,
+      "min_hole_to_hole": 0.5,
+      "edge_clearance": 0.5,
+      "min_silk_width": 0.15,
+      "min_mask_bridge": 0.12,
+      "min_board": [
+        3.0,
+        3.0
+      ],
+      "max_board": [
+        500.0,
+        500.0
+      ],
+      "thickness_options": [
+        0.8,
+        1.0,
+        1.2,
+        1.6,
+        2.0
+      ],
+      "copper_oz": [
+        1.0,
+        2.0
+      ],
+      "impedance": false,
+      "note": "手册第 15 章常规工艺下限 0.15/0.15，这里再留余量",
+      "source": "PCB Layout 设计规则手册 第 15 章 / 第 45 章"
+    }
+  },
+  "rules": {
+    "outline_missing": {
+      "id": "outline_missing",
+      "title": "缺少板框或板框少于 3 点",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "在 Edge.Cuts 画闭合板框",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "outline_not_closed": {
+      "id": "outline_not_closed",
+      "title": "板框未闭合（首尾点距离 > 0.05 mm）",
+      "severity": "error",
+      "chapter": 45,
+      "fix": "闭合外形线",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "outline_self_intersect": {
+      "id": "outline_self_intersect",
+      "title": "板框自交",
+      "severity": "error",
+      "chapter": 45,
+      "fix": "重画外形，去掉交叉/重叠段",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "board_size": {
+      "id": "board_size",
+      "title": "板框尺寸超出板厂能力",
+      "severity": "error",
+      "chapter": 45,
+      "fix": "缩小到能力表范围内或换板厂",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "board_thickness": {
+      "id": "board_thickness",
+      "title": "板厚不在板厂常用档位",
+      "severity": "warn",
+      "chapter": 45,
+      "fix": "选 0.8/1.0/1.2/1.6/2.0 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "layer_count": {
+      "id": "layer_count",
+      "title": "层数不合法（<1 或不是偶数）",
+      "severity": "error",
+      "chapter": 2,
+      "fix": "改为 1/2/4/6/8 层",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "stackup_symmetry": {
+      "id": "stackup_symmetry",
+      "title": "叠层不对称或介质厚度异常",
+      "severity": "warn",
+      "chapter": 2,
+      "fix": "改为关于板厚中心对称",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "impedance_table_missing": {
+      "id": "impedance_table_missing",
+      "title": "有阻抗控制网络但没有阻抗-线宽表",
+      "severity": "error",
+      "chapter": 2,
+      "fix": "生成阻抗表并写入下游文件",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "copper_balance": {
+      "id": "copper_balance",
+      "title": "各层铜面积差异过大（>20%）",
+      "severity": "warn",
+      "chapter": 2,
+      "fix": "在空白区补平衡铜或调整铺铜",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_missing": {
+      "id": "fp_missing",
+      "title": "器件封装定义缺失",
+      "severity": "error",
+      "chapter": 32,
+      "fix": "补封装库或改封装名",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_outside_board": {
+      "id": "fp_outside_board",
+      "title": "器件在板框外或压板边",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "移入板内并留 ≥1 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_overlap": {
+      "id": "fp_overlap",
+      "title": "器件 courtyard 重叠",
+      "severity": "error",
+      "chapter": 16,
+      "fix": "重新摆放，按优先级 P0→P5",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_edge_clearance": {
+      "id": "fp_edge_clearance",
+      "title": "器件距板边不足 0.5 mm（建议 ≥1 mm）",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "内移器件",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_connector_edge": {
+      "id": "fp_connector_edge",
+      "title": "连接器不在板边（插拔/走线不便）",
+      "severity": "warn",
+      "chapter": 16,
+      "fix": "贴边放置并留插拔空间",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fp_mount_keepout": {
+      "id": "fp_mount_keepout",
+      "title": "器件侵入安装孔禁布区",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "让出安装孔周围 2 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "decoupling_distance": {
+      "id": "decoupling_distance",
+      "title": "去耦电容距其供电引脚过远",
+      "severity": "warn",
+      "chapter": 3,
+      "fix": "移到 ≤2 mm，地端就近打孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "crystal_distance": {
+      "id": "crystal_distance",
+      "title": "晶振距主控过远（>10 mm）",
+      "severity": "warn",
+      "chapter": 9,
+      "fix": "靠近 OSC 引脚，包地",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "inductor_keepout": {
+      "id": "inductor_keepout",
+      "title": "电感投影区下方有走线/器件",
+      "severity": "error",
+      "chapter": 4,
+      "fix": "投影区全层禁布",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "thermal_spacing": {
+      "id": "thermal_spacing",
+      "title": "发热器件与温度敏感器件过近",
+      "severity": "warn",
+      "chapter": 5,
+      "fix": "拉开 ≥5 mm 或加散热",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "mounting_holes": {
+      "id": "mounting_holes",
+      "title": "安装孔少于 4 个",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "四角补安装孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "fiducials": {
+      "id": "fiducials",
+      "title": "缺 Mark 点（贴片需要 ≥2 个）",
+      "severity": "warn",
+      "chapter": 45,
+      "fix": "对角补 FIDUCIAL",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "testpoint_coverage": {
+      "id": "testpoint_coverage",
+      "title": "电源/关键信号缺测试点",
+      "severity": "info",
+      "chapter": 32,
+      "fix": "布局阶段规划测试点",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "silk_over_pad": {
+      "id": "silk_over_pad",
+      "title": "丝印压焊盘/开窗",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "移丝印或缩短线",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "silk_min_width": {
+      "id": "silk_min_width",
+      "title": "丝印线宽低于工艺下限",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "加粗到 ≥0.15 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "designator_missing": {
+      "id": "designator_missing",
+      "title": "器件缺位号丝印",
+      "severity": "info",
+      "chapter": 15,
+      "fix": "补 REF 位号",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "unplaced": {
+      "id": "unplaced",
+      "title": "仍有器件未摆放（坐标为空/重叠于原点）",
+      "severity": "error",
+      "chapter": 16,
+      "fix": "执行 place",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "track_width_min": {
+      "id": "track_width_min",
+      "title": "线宽低于板厂/网络类下限",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "加宽或改网络类",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "track_width_current": {
+      "id": "track_width_current",
+      "title": "电源线宽不足以承载设计电流",
+      "severity": "error",
+      "chapter": 47,
+      "fix": "按 IPC-2221 加宽或多层并联",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_track_track": {
+      "id": "clearance_track_track",
+      "title": "不同网络走线间距不足",
+      "severity": "error",
+      "chapter": 42,
+      "fix": "拉开间距或改层",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_below_class": {
+      "id": "clearance_below_class",
+      "title": "间距低于网络类目标但仍在板厂能力内",
+      "severity": "warn",
+      "chapter": 42,
+      "fix": "确认是 pin field 逃逸；批量出现要改网络类或布局",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_track_pad": {
+      "id": "clearance_track_pad",
+      "title": "走线与异网焊盘间距不足",
+      "severity": "error",
+      "chapter": 42,
+      "fix": "绕开焊盘",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_track_via": {
+      "id": "clearance_track_via",
+      "title": "走线与异网过孔间距不足",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "绕开或移孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_pad_pad": {
+      "id": "clearance_pad_pad",
+      "title": "异网焊盘间距不足（含短路）",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "改封装/布局，禁负间距",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "clearance_via_via": {
+      "id": "clearance_via_via",
+      "title": "过孔间距不足",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "移孔或减孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "edge_clearance_copper": {
+      "id": "edge_clearance_copper",
+      "title": "铜距板边不足",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "内移或缩铜",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "annular_ring": {
+      "id": "annular_ring",
+      "title": "过孔/插件孔环宽不足",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "加大焊盘或减小孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "drill_min": {
+      "id": "drill_min",
+      "title": "钻孔小于板厂最小孔径",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "改钻孔或换工艺",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "hole_to_hole": {
+      "id": "hole_to_hole",
+      "title": "孔到孔间距不足（CAF/断钻风险）",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "移孔，≥0.5 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "hole_to_pad": {
+      "id": "hole_to_pad",
+      "title": "孔到焊盘边缘不足 0.15 mm",
+      "severity": "warn",
+      "chapter": 40,
+      "fix": "移孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "via_in_pad": {
+      "id": "via_in_pad",
+      "title": "非 POFV 工艺在焊盘上打孔",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "移出焊盘或改盘中孔工艺",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "via_count": {
+      "id": "via_count",
+      "title": "关键网络过孔数超限",
+      "severity": "warn",
+      "chapter": 8,
+      "fix": "减少换层",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "via_ratio": {
+      "id": "via_ratio",
+      "title": "过孔纵横比超限（>8:1）",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "加大孔径或减小板厚",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "net_not_routed": {
+      "id": "net_not_routed",
+      "title": "仍有网络未布通（存在未连接焊盘）",
+      "severity": "error",
+      "chapter": 17,
+      "fix": "补布线或调整布局",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dangling_track": {
+      "id": "dangling_track",
+      "title": "走线有悬空端点（未落在焊盘/过孔/同网铜上）",
+      "severity": "warn",
+      "chapter": 17,
+      "fix": "删除或补连接",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "acute_angle": {
+      "id": "acute_angle",
+      "title": "走线出现锐角（酸角，蚀刻易残留）",
+      "severity": "warn",
+      "chapter": 45,
+      "fix": "改 45°/圆弧拐角",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "diff_pair_gap": {
+      "id": "diff_pair_gap",
+      "title": "差分对间距偏离设计值",
+      "severity": "error",
+      "chapter": 9,
+      "fix": "按阻抗表调间距",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "diff_pair_length": {
+      "id": "diff_pair_length",
+      "title": "差分对长度差超限",
+      "severity": "error",
+      "chapter": 9,
+      "fix": "等长绕线",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "diff_pair_coupling": {
+      "id": "diff_pair_coupling",
+      "title": "差分对未紧耦合（分离段过长）",
+      "severity": "warn",
+      "chapter": 9,
+      "fix": "贴行走线",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "equal_length": {
+      "id": "equal_length",
+      "title": "等长组内长度差超限",
+      "severity": "error",
+      "chapter": 11,
+      "fix": "绕线补偿",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "max_length": {
+      "id": "max_length",
+      "title": "走线长度超限",
+      "severity": "warn",
+      "chapter": 8,
+      "fix": "缩短或改拓扑",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "cross_split": {
+      "id": "cross_split",
+      "title": "信号跨越地/电源分割",
+      "severity": "error",
+      "chapter": 6,
+      "fix": "改参考层或加缝合电容",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "reference_plane": {
+      "id": "reference_plane",
+      "title": "高速信号缺少连续参考平面",
+      "severity": "error",
+      "chapter": 10,
+      "fix": "调整叠层/走线层",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "return_via": {
+      "id": "return_via",
+      "title": "换层处缺回流地孔",
+      "severity": "warn",
+      "chapter": 40,
+      "fix": "在信号孔旁 0.5 mm 补地孔",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "stub_length": {
+      "id": "stub_length",
+      "title": "过孔残桩超标",
+      "severity": "warn",
+      "chapter": 10,
+      "fix": "背钻或改叠层",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "zone_island": {
+      "id": "zone_island",
+      "title": "铺铜存在孤岛/死铜",
+      "severity": "warn",
+      "chapter": 41,
+      "fix": "删除孤岛或 ≥2 孔接地",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "zone_clearance": {
+      "id": "zone_clearance",
+      "title": "铺铜与异网铜间距不足",
+      "severity": "error",
+      "chapter": 41,
+      "fix": "调铺铜间距",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "zone_missing_gnd": {
+      "id": "zone_missing_gnd",
+      "title": "没有 GND 铺铜",
+      "severity": "warn",
+      "chapter": 41,
+      "fix": "至少外层补 GND 铺铜",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "zone_thermal": {
+      "id": "zone_thermal",
+      "title": "热焊盘辐条不足（难焊/散热差）",
+      "severity": "info",
+      "chapter": 41,
+      "fix": "改为 4 辐条 0.2–0.5 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "copper_sliver": {
+      "id": "copper_sliver",
+      "title": "存在细长铜条/铜须",
+      "severity": "warn",
+      "chapter": 45,
+      "fix": "删除或合并到主铜",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "isolated_copper": {
+      "id": "isolated_copper",
+      "title": "存在与网络不连通的铜",
+      "severity": "warn",
+      "chapter": 41,
+      "fix": "删除或接地",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "net_parity": {
+      "id": "net_parity",
+      "title": "原理图与 PCB 网络/器件不一致",
+      "severity": "error",
+      "chapter": 17,
+      "fix": "重新导入网表并核对",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "duplicate_ref": {
+      "id": "duplicate_ref",
+      "title": "位号重复",
+      "severity": "error",
+      "chapter": 17,
+      "fix": "重新标注位号",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "pad_no_net": {
+      "id": "pad_no_net",
+      "title": "焊盘没有网络（NO_NET）",
+      "severity": "warn",
+      "chapter": 17,
+      "fix": "检查网表/封装焊盘号",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "single_pin_net": {
+      "id": "single_pin_net",
+      "title": "单引脚网络（可能是漏连）",
+      "severity": "warn",
+      "chapter": 17,
+      "fix": "确认是否 NC 或漏连",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "shorted_nets": {
+      "id": "shorted_nets",
+      "title": "同一引脚属于多个网络（短路）",
+      "severity": "error",
+      "chapter": 17,
+      "fix": "修网表",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "pin_not_in_footprint": {
+      "id": "pin_not_in_footprint",
+      "title": "网表引脚在封装里不存在",
+      "severity": "error",
+      "chapter": 32,
+      "fix": "核对封装焊盘号/引脚映射",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "footprint_mismatch": {
+      "id": "footprint_mismatch",
+      "title": "选型表封装与网表封装不一致",
+      "severity": "error",
+      "chapter": 32,
+      "fix": "统一封装来源",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "parts_contract": {
+      "id": "parts_contract",
+      "title": "选型缺 mpn/footprint/datasheet（atomic-parts）",
+      "severity": "error",
+      "chapter": 33,
+      "fix": "补全四件套",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_min_feature": {
+      "id": "dfm_min_feature",
+      "title": "超出板厂最小线宽/间距",
+      "severity": "error",
+      "chapter": 15,
+      "fix": "改设计或换工艺档",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_mask_bridge": {
+      "id": "dfm_mask_bridge",
+      "title": "阻焊桥不足 0.12 mm",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "改焊盘间距或盖油",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_drill_fraction": {
+      "id": "dfm_drill_fraction",
+      "title": "钻孔种类过多（推高成本）",
+      "severity": "info",
+      "chapter": 45,
+      "fix": "合并孔径",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_vcut_device": {
+      "id": "dfm_vcut_device",
+      "title": "器件距 V-CUT 不足 2.5 mm",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "内移或改拼板",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_panel": {
+      "id": "dfm_panel",
+      "title": "拼板工艺边/间距不合规",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "工艺边 ≥5 mm、间距 2 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_edge_plating": {
+      "id": "dfm_edge_plating",
+      "title": "板边金属化/半孔未声明",
+      "severity": "info",
+      "chapter": 45,
+      "fix": "在说明里标注",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_min_hole": {
+      "id": "dfm_min_hole",
+      "title": "成品孔径低于工艺下限",
+      "severity": "error",
+      "chapter": 40,
+      "fix": "改孔径",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    },
+    "dfm_silk": {
+      "id": "dfm_silk",
+      "title": "丝印字符过小/过密",
+      "severity": "warn",
+      "chapter": 15,
+      "fix": "字号 ≥0.8 mm",
+      "check": "drc",
+      "auto": true,
+      "note": ""
+    }
+  }
+}

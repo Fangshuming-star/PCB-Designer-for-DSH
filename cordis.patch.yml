@@ -1,0 +1,7 @@
+# DSH bundle layer: mount the PCB Forge host plugin.
+# It registers the bundled `pcb-forge` skill and 17 `pcb_*` tools that drive the
+# vendored Python engine (python/pcbforge) over stdin/stdout JSON.
+
+- insert:
+    - id: pcb-forge
+      name: dsh-pcb-forge

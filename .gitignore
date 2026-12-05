@@ -1,0 +1,18 @@
+# 忽略规则（本地开发/打包）
+node_modules/
+.npm-cache/
+dist/*.tgz
+python/**/__pycache__/
+python/**/*.pyc
+python/tests/_tmp/
+coverage/
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+
+# 本地产物（demo 会在运行时生成）
+examples/
+.plugin-demo/
