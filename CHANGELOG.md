@@ -4,6 +4,45 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] — 2026-12-06
+
+### Fixed — 嘉立创 EDA 接入（真实跑板暴露）
+- **`pcb_gateway` 永远报错**：源码里调用的是引擎不存在的 `pcbforge gateway`。现在改为
+  `bridge ensure`，自动扫描 49620–49629、按环境变量/仓库/`easyeda-api-skill`/DSH 目录找
+  `bridge-server.mjs`，用 detached 方式拉起并写 `.pcbforge/bridge.log`；`--launch-eda` 可顺带启动桌面版。
+- **新增 `pcb_eda`**：`status/ensure/project/schematic/import/shot`。当前 EDA V3.2.186 没有
+  `sch_SourcePrimitiveComponent/Wire`（文档标注 v4.1.83+），落图改走画布 API
+  `sch_PrimitiveComponent.create` + `sch_PrimitiveWire.create`；实测新工程 2 器件/5 网络短线/
+  7260 字符网表，5 个期望网络全部在网表里。写入默认 dry-run，且只进新工程。
+- 补充 KiCad 工程 zip 导入（`sys_FileManager.importProjectByProjectFile`）与 EDA 渲染区截图；
+  `docs/EDA.md` 记录当前版本不存在的 API、30 s 桥超时、分批/对账/恢复原工程策略。
+
+### Fixed — 布局与 P6 门控
+- **J20 USB-C 在 (0,0)、courtyard 全在板外，P6 仍 pass**：布局严格模式按真实板框判板外；
+  P6 新增 `place_ok / all_inside / unplaced / connector_edge / inductor_keepout`，任一失败即 fail。
+- **接口摆放**：13 个连接器按类型贴边（Type-C 左/长边、电机/编码器/舵机/IMU/TOF 分边），
+  边距 1.0 mm；`PIN-2X40` 核心板座识别为 `module_socket`，不强制贴边，避免 J2 与 J20 互压。
+- **电感 keepout**：L1 投影区自动生成 3 段 keepout zone，最终坐标确定后再刷新；器件压 keepout
+  只记 warning（模块座可邻接），走线禁入由 route/DRC 执行。
+- **重排留鬼铜**：`pcb_place` 清空旧 `tracks/vias` 和铺铜填充并写 journal；否则器件已挪走、
+  铜仍在原地，渲染和 P7 都会误判。
+- **密板布局不稳定**：同一输入做 3 个确定性变体，取第一个严格通过的结果；全失败恢复原板并
+  返回 `layout_failed`。40×60 / 115 器件实测 J20 回板内、13 接口全部 1.0–1.15 mm、0 重叠、
+  P6 全过。
+
+### Fixed — 布线完整性
+- 失败/取消/时间预算结束时只清理本轮未成功网络的 track/via；`tracks_added`/`vias_added`
+  为非负净增量；零成功时回滚到本轮开始前铜。
+- 进度 `done` 只数**布通**，新增 `attempted/remaining_untried`；未全通最多 99.9%，不再出现
+  `done=80/80` 而 `nets_routed=0`。
+- 修复多焊盘网络假成功：A* 返回 `len(path)<=1` 不再当成连通；提交前再查一次 `_clusters`，
+  仍多簇则整网失败并摘铜。实测 3V3（17 焊盘）不再出现「routed=1 但 11 个簇」。
+- staged via 纳入孔距检查，避免同一网络连续打孔产生 `hole_to_hole`。
+
+### Tests
+- Python：163 项通过，新增 `test_eda.py`、`test_route_integrity.py`、`test_audit.py`。
+- 新增 `docs/LAYOUT.md`、`docs/ROUTE-INTEGRITY.md`、`docs/EDA.md`。
+
 ## [1.4.0] — 2026-12-06
 
 ### Fixed

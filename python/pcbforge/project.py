@@ -424,8 +424,47 @@ def _gate_p6(p: Project) -> GateResult:
                                               for f in b.footprints}) > 1
                                 or len(b.footprints) == 1, "器件已分散布局", "board.json"))
     if place:
+        # v1.4.1 之前 place.json 没有 outside/unplaced/connector_edges；旧报告不能冒充
+        # “严格布局通过”，必须重跑 pcb_place 才能拿 P6。
+        if "outside" not in place or "unplaced" not in place:
+            checks.append(GateCheck("layout_report_v2", False,
+                                    "checks/place.json 是旧格式（缺 outside/unplaced），请重跑 pcb_place",
+                                    "checks/place.json"))
+        checks.append(GateCheck("place_ok", place.get("ok") is not False,
+                                "布局报告 ok" if place.get("ok") is not False else
+                                f"布局失败：{place.get('error')}", "checks/place.json"))
         checks.append(GateCheck("no_overlap", place.get("overlaps", 1) == 0,
                                 f"重叠 {place.get('overlaps')}", "checks/place.json"))
+        outside = place.get("outside")
+        if outside is not None:
+            checks.append(GateCheck("all_inside", not outside,
+                                    "全部器件在板框内" if not outside else
+                                    f"{len(outside)} 个在板外：{', '.join(str(x.get('ref')) for x in outside[:8])}",
+                                    "checks/place.json"))
+        unplaced = place.get("unplaced")
+        if unplaced is not None:
+            checks.append(GateCheck("unplaced", not unplaced,
+                                    "无未放置器件" if not unplaced else
+                                    f"未放置：{', '.join(map(str, unplaced[:8]))}",
+                                    "checks/place.json"))
+        edges = place.get("connector_edges")
+        if edges is not None:
+            bad = [r for r, rec in edges.items() if not rec.get("ok", True)]
+            checks.append(GateCheck("connector_edge", not bad,
+                                    "连接器全部贴边" if not bad else
+                                    f"未贴边：{', '.join(bad[:8])}", "checks/place.json"))
+        missing = place.get("inductor_missing_keepout")
+        if missing is not None:
+            checks.append(GateCheck("inductor_keepout", not missing,
+                                    "电感 keepout 已覆盖" if not missing else
+                                    f"缺 keepout：{', '.join(str(x.get('ref')) for x in missing[:8])}",
+                                    "checks/place.json"))
+        conflicts = place.get("keepout_conflicts") or []
+        if conflicts:
+            # 器件压 keepout 不直接判 fail（J2 模块座可以邻接），但报告必须显式可见。
+            checks.append(GateCheck("keepout_conflicts", True,
+                                    f"提示：{len(conflicts)} 个器件与 keepout 相交（布线仍禁入）",
+                                    "checks/place.json"))
     else:
         checks.append(GateCheck("place_report", False, "缺 checks/place.json", ""))
     ok = all(c.ok for c in checks)

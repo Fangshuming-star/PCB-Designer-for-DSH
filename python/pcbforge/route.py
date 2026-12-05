@@ -66,6 +66,9 @@ class RouteOptions:
     keep_progress: bool = True
     progress_base: int = 0           # 分段续跑时已完成的网络数（面板显示总进度用）
     progress_total: int = 0          # 整个任务的总网络数（0=本次 order 的长度）
+    # ---- 失败收尾（脏板修复，见 docs/ROUTE-INTEGRITY.md） --------------------
+    clean_failed: bool = True        # 清掉「本轮新增、且没布通」网络的铜/过孔
+    rollback_failed: bool = True     # 本轮零成功时回到开始前铜（resume 的旧铜不丢）
 
 
 # --------------------------------------------------------------------------- #
@@ -270,7 +273,19 @@ class Router:
         self._stop_reason: str | None = None
         self._last_progress = 0.0
         self._progress: dict = {}
+        self._progress_total = 0            # 整个任务的总网络数（route_all 统一算，防止子集跑报 100%）
         self.priority: dict[str, dict] = {}
+        # 收尾/完整性（v1.4.1）：失败网络的铜必须能按对象身份回收
+        self._staged_vias: list[Via] = []          # 已挂到 board、还没 register 的过孔
+        self._via_banned: dict[str, set[int]] = {}  # 因孔距冲突被禁掉的落孔格
+        self._needs_rebuild = False                # 提交失败后距离场被污染，下个网络前重建
+        self._scope: set[str] | None = None        # 本轮布线范围（清理只在这个范围内）
+        self._base_track_ids: set[int] = set()     # 本轮开始前已有的铜（按对象身份）
+        self._base_via_ids: set[int] = set()
+        self._base_tracks: list[Track] = []        # 本轮开始前的铜（列表本身，回滚用）
+        self._base_vias: list[Via] = []
+        self._rolled_back = False
+        self._tried_nets: set[str] = set()
 
     # ---- 基础信息 ---------------------------------------------------------
     def _all_nets(self) -> list[str]:
@@ -329,8 +344,20 @@ class Router:
 
     def _write_progress(self, phase: str, net: str = "", done: int = 0, total: int = 0,
                         remaining: Sequence[str] | None = None, extra: dict | None = None,
-                        force: bool = False) -> None:
-        """把进度原子写入 checks/route-progress.json；面板/CLI 都读这一份。"""
+                        force: bool = False, attempted: int = 0) -> None:
+        """把进度原子写入 checks/route-progress.json；面板/CLI 都读这一份。
+
+        字段语义（与 docs/ROUTE-INTEGRITY.md 保持一致）：
+
+        * ``done`` / ``done_run``：**已布通**的网络数（分别含 progress_base 的总数、
+          本次运行数）。布通 = 该网络只剩一个连通簇，不是「尝试过」。
+        * ``attempted``：本次已经尝试过的网络数（成功 + 失败）。历史上把尝试数写进
+          ``done``，于是出现 ``done=80/80`` 而 ``nets_routed=0`` 的假进度。
+        * ``percent = done / total``，且 **没全部布通前最多 99.9**；只有 phase=done
+          才允许 100。
+        * ``remaining``：还没布通的续跑清单（去重、保持策略顺序）；``remaining_untried``
+          是其中「一次都还没试过」的子集。
+        """
         if not self.opts.progress_path:
             return
         now = time.monotonic()
@@ -338,11 +365,16 @@ class Router:
             return
         self._last_progress = now
         elapsed = self._elapsed()
-        total_all = self.opts.progress_total or total
+        total_all = self._progress_total or self.opts.progress_total or \
+            (self.opts.progress_base + total)
         done_all = self.opts.progress_base + done
-        pct = round(100.0 * done_all / max(1, total_all), 1) if total_all else 0.0
+        pct = 100.0 * done_all / max(1, total_all)
+        # 没全部布通之前不允许报 100%（历史 bug：done=80/80 但 nets_routed=0）
+        pct = 100.0 if phase == "done" else min(99.9, pct)
         eta = round(elapsed / done * (total_all - done_all), 1) if done > 0 and \
             total_all > done_all else 0.0
+        pend = _dedup(remaining or [])
+        untried = [n for n in pend if n not in self._tried_nets]
         data = {
             "schema": "pcbforge/route-progress/1",
             "running": phase in ("build", "routing", "repair"),
@@ -352,8 +384,10 @@ class Router:
             "total": total_all,
             "done_run": done,
             "total_run": total,
-            "percent": pct,
-            "remaining": list(remaining or [])[:500],
+            "attempted": attempted,
+            "percent": round(pct, 1),
+            "remaining": pend[:500],
+            "remaining_untried": untried[:500],
             "elapsed_s": elapsed,
             "eta_s": eta,
             "stop_reason": self._stop_reason,
@@ -373,27 +407,221 @@ class Router:
         self._progress = data
 
     def _finish_progress(self, phase: str, stats: dict) -> None:
+        """收尾进度：done 只数布通，percent 只有全通才是 100。"""
         if not self.opts.progress_path:
             return
+        done_run = int(stats.get("nets_routed") or 0)
+        total_run = int(stats.get("nets_total_run") or 0)
+        done_all = self.opts.progress_base + done_run
+        total_all = stats.get("progress_total") or self._progress_total or \
+            self.opts.progress_total or (self.opts.progress_base + total_run)
+        pct = 100.0 if phase == "done" else \
+            round(min(99.9, 100.0 * done_all / max(1, total_all)), 1)
+        remaining = _dedup(stats.get("remaining") or [])
         data = dict(self._progress or {})
         data.update({
             "running": False,
             "phase": phase,
-            "percent": 100.0 if phase == "done" else data.get("percent", 0.0),
-            "partial": phase != "done",
-            "resumable": phase != "done",
+            "net": "",
+            "done": done_all,
+            "total": total_all,
+            "done_run": done_run,
+            "total_run": total_run,
+            "attempted": int(stats.get("nets_attempted") or 0),
+            "percent": pct,
+            "remaining": remaining[:500],
+            "remaining_untried": _dedup(stats.get("remaining_untried") or [])[:500],
+            "partial": bool(stats.get("partial")),
+            "resumable": bool(stats.get("resumable")),
             "stop_reason": self._stop_reason,
             "elapsed_s": self._elapsed(),
             "eta_s": 0,
             "result": {k: stats.get(k) for k in
-                       ("nets_total", "nets_routed", "nets_failed", "nets_deferred_to_pour",
-                        "tracks_added", "vias_added", "length_mm", "partial", "remaining")},
+                       ("nets_total", "nets_total_run", "nets_attempted", "nets_routed",
+                        "nets_failed", "nets_deferred_to_pour", "tracks_added",
+                        "tracks_removed", "vias_added", "vias_removed", "length_mm",
+                        "partial", "remaining")},
+            # CLI 收尾会覆盖 done/total/percent/phase（它表示「布线阶段结束」）；
+            # 下面三个字段不会被覆盖，是进度文件里可核的真实布通率。
+            "nets_routed": done_run,
+            "nets_attempted": int(stats.get("nets_attempted") or 0),
+            "percent_routed": pct,
+            "all_routed": phase == "done",
             "updated": util.now_iso(),
         })
+        if self._rolled_back:
+            data["rolled_back"] = True
         try:
             util.write_json(self.opts.progress_path, data)
         except OSError:
             pass
+        self._progress = data
+
+    # ---- 完整性：基线 / 清理 / 回滚 / 孔距 ---------------------------------
+    def _snapshot_copper(self) -> None:
+        """记录本轮开始前已有的 tracks/vias（按对象身份，resume 时旧铜一律不碰）。"""
+        self._base_tracks = list(self.board.tracks)
+        self._base_vias = list(self.board.vias)
+        self._base_track_ids = {id(t) for t in self._base_tracks}
+        self._base_via_ids = {id(v) for v in self._base_vias}
+
+    def _remove_by_id(self, tracks: Iterable[Track] = (),
+                      vias: Iterable[Via] = ()) -> tuple[int, int]:
+        """按 **对象身份** 移除铜。
+
+        ``Track``/``Via`` 是 ``eq=True`` 的 dataclass，``list.remove()`` 按等值删除：
+        板上如果有一根几何完全相同的线，就会删错对象（把历史铜删掉、留下本轮的新铜）。
+        收尾/暂存回收必须按 ``id()`` 精确删。
+        """
+        tid = {id(t) for t in tracks}
+        vid = {id(v) for v in vias}
+        nt = nv = 0
+        if tid:
+            keep = []
+            for t in self.board.tracks:
+                if id(t) in tid:
+                    nt += 1
+                else:
+                    keep.append(t)
+            self.board.tracks[:] = keep
+        if vid:
+            keep = []
+            for v in self.board.vias:
+                if id(v) in vid:
+                    nv += 1
+                else:
+                    keep.append(v)
+            self.board.vias[:] = keep
+            self._staged_vias[:] = [v for v in self._staged_vias if id(v) not in vid]
+        return nt, nv
+
+    def _clean_new_failed(self, scope: set[str], success: set[str]) -> tuple[int, int]:
+        """清掉「本轮新增、且所属网络没布通」的铜；成功网络与历史铜一根不动。"""
+        if not self.opts.clean_failed:
+            return (0, 0)
+        dead_t = [t for t in self.board.tracks
+                  if id(t) not in self._base_track_ids
+                  and t.net in scope and t.net not in success]
+        dead_v = [v for v in self.board.vias
+                  if id(v) not in self._base_via_ids
+                  and v.net in scope and v.net not in success]
+        nt, nv = self._remove_by_id(dead_t, dead_v)
+        if nt or nv:
+            self._via_cache.clear()
+            self._needs_rebuild = True
+        return nt, nv
+
+    def _clean_orphan_vias(self, scope: set[str], success: set[str]) -> int:
+        """清掉失败网络上「没有任何走线支撑」的过孔（含历史遗留）。
+
+        只拆 track 不拆 via（旧版 rip-up）会让失败网络留下孤儿孔，真实工程里累积成
+        240 孔 / 10 条 hole_to_hole。这里清的是**没布通网络**的孤儿孔，不碰成功网络。
+        """
+        if not self.opts.clean_failed:
+            return 0
+        net_tracks = {t.net for t in self.board.tracks}
+        dead = [v for v in self.board.vias
+                if v.net in scope and v.net not in success and v.net not in net_tracks]
+        _nt, nv = self._remove_by_id((), dead)
+        if nv:
+            self._via_cache.clear()
+            self._needs_rebuild = True
+        return nv
+
+    def _rollback(self) -> None:
+        """恢复到本轮开始前的铜（本轮零成功时的兜底）。"""
+        self.board.tracks[:] = list(self._base_tracks)
+        self.board.vias[:] = list(self._base_vias)
+        self._staged_vias = []
+        self._via_cache.clear()
+        self._needs_rebuild = True
+        self._rolled_back = True
+
+    def _emergency_cleanup(self, ok_nets: dict[str, bool]) -> None:
+        """异常退出（含工具超时把异常抛进来）的兜底：别把半张网留给下一轮。"""
+        scope = self._scope or set()
+        success = {n for n, v in ok_nets.items() if v}
+        self._clean_new_failed(scope, success)
+        if self.opts.rollback_failed and not success:
+            self._rollback()
+        self._clean_orphan_vias(scope, success)
+
+    def _remove_net_copper(self, net: str) -> int:
+        """整网拆铜（tracks + vias）。返回移除的对象数。
+
+        rip-up 必须整网拆：只拆 track 会把该网络的过孔留在板上成为孤儿孔。
+        """
+        nt, nv = self._remove_by_id([t for t in self.board.tracks if t.net == net],
+                                    [v for v in self.board.vias if v.net == net])
+        if nt or nv:
+            self._via_cache.clear()
+        return nt + nv
+
+    def _hole_clear(self, x: float, y: float, drill: float, staged: bool = True) -> bool:
+        """孔到孔：与已登记过孔（以及可选的本轮暂存过孔）的孔壁间距是否够。"""
+        need = self.rules.fab.min_hole_to_hole
+        for k in self.via_index.query(BBox(x - 1.2, y - 1.2, x + 1.2, y + 1.2)):
+            v = self.via_list[k]
+            if geom.distance((v.x, v.y), (x, y)) - (v.drill + drill) / 2.0 < need - 1e-6:
+                return False
+        if staged:
+            for v in self._staged_vias:
+                if abs(v.x - x) > 1.2 or abs(v.y - y) > 1.2:
+                    continue
+                if geom.distance((v.x, v.y), (x, y)) - (v.drill + drill) / 2.0 < need - 1e-6:
+                    return False
+        return True
+
+    def _via_conflicts(self, vias: Sequence[Via]) -> list[tuple[int, int]]:
+        """一条 A* 路径要打的孔里，哪些与已登记/已暂存/同批的孔距冲突。
+
+        返回冲突孔的格点：调用方把这些格点写进 ``_via_banned``，A* 下次不会再往那里
+        落孔。只靠 ``via_index`` 是不够的——staged 孔在成功前不进索引，同一网络的
+        连续两次连接可能把两个孔打在几乎同一个位置（真实工程 hole_to_hole 的来源）。
+        """
+        if not vias:
+            return []
+        need = self.rules.fab.min_hole_to_hole
+
+        def gap(a: Via, b: Via) -> float:
+            return geom.distance((a.x, a.y), (b.x, b.y)) - (a.drill + b.drill) / 2.0
+
+        out: list[tuple[int, int]] = []
+        for k, v in enumerate(vias):
+            bad = any(gap(v, other) < need - 1e-6 for other in vias[k + 1:])
+            if not bad:
+                for kk in self.via_index.query(
+                        BBox(v.x - 1.2, v.y - 1.2, v.x + 1.2, v.y + 1.2)):
+                    if gap(v, self.via_list[kk]) < need - 1e-6:
+                        bad = True
+                        break
+            if not bad:
+                for other in self._staged_vias:
+                    if abs(other.x - v.x) > 1.2 or abs(other.y - v.y) > 1.2:
+                        continue
+                    if gap(v, other) < need - 1e-6:
+                        bad = True
+                        break
+            if bad:
+                out.append(self.grid.cell(v.x, v.y))
+        return out
+
+    def _push_stats(self, base_tracks: list[Track], base_vias: list[Via]) -> dict:
+        """净增量口径：added = 结束时仍在板上的本轮新铜；removed = 基线里丢掉的铜。
+
+        两者都非负；旧版用 ``len(after) - len(before)``，rip-up 拆掉历史铜后会算出
+        ``tracks_added=-17`` 这种负数（真实工程回归）。
+        """
+        end_tracks = list(self.board.tracks)
+        end_vias = list(self.board.vias)
+        end_track_ids = {id(t) for t in end_tracks}
+        end_via_ids = {id(v) for v in end_vias}
+        return {
+            "tracks_added": sum(1 for t in end_tracks if id(t) not in self._base_track_ids),
+            "tracks_removed": sum(1 for t in base_tracks if id(t) not in end_track_ids),
+            "vias_added": sum(1 for v in end_vias if id(v) not in self._base_via_ids),
+            "vias_removed": sum(1 for v in base_vias if id(v) not in end_via_ids),
+        }
 
     # ---- 策略辅助 ----------------------------------------------------------
     @staticmethod
@@ -467,6 +695,7 @@ class Router:
         self._need = {}
         self._via_cache = {}
         self._own_cells = {}
+        self._staged_vias = []          # 重建时不应该还有暂存孔；防御性清空
         self.via_index = geom.GridIndex(2.0)
         self.via_list = []
         for v in self.board.vias:
@@ -708,14 +937,13 @@ class Router:
             if self._in_own_pad(net, li, g.idx(i, j)):
                 ok = False
                 break
-        # 孔到孔：与网络无关，任何两个孔太近都是断钻/CAF 风险
-        if ok:
-            need = self.rules.fab.min_hole_to_hole
-            for k in self.via_index.query(BBox(x - 1.2, y - 1.2, x + 1.2, y + 1.2)):
-                v = self.via_list[k]
-                if geom.distance((v.x, v.y), (x, y)) - (v.drill + drill) / 2 < need - 1e-6:
-                    ok = False
-                    break
+        # 被孔距冲突禁掉的落孔格（同一条路径上两个孔太近时由 _via_conflicts 标记）
+        if ok and g.idx(i, j) in self._via_banned.get(net, ()):
+            ok = False
+        # 孔到孔：与网络无关，任何两个孔太近都是断钻/CAF 风险；
+        # staged 孔（已挂板、未登记）不在 via_index 里，必须一起查。
+        if ok and not self._hole_clear(x, y, drill, staged=True):
+            ok = False
         if ok:
             for li in range(len(self.layers)):
                 if not self.passable(net, li, i, j, radius=r, cache=None, own_pad_ok=False):
@@ -949,7 +1177,11 @@ class Router:
         return tracks, vias
 
     def _smooth(self, path: list[tuple[int, int, int]], net: str) -> list[tuple[int, int, int]]:
-        """线视平滑：把可直达的中间点删掉（降低台阶感，任意角度不碰障碍才算）。"""
+        """线视平滑：把可直达的中间点删掉（降低台阶感，任意角度不碰障碍才算）。
+
+        超预算/取消时直接返回**原始 A* 路径**（它本来就是合法路径）：
+        大板上平滑是 O(路径长²) 的 passable 采样，不设检查点会把取消响应拖到几十秒。
+        """
         if len(path) <= 2:
             return path
         cache: dict = {}
@@ -957,6 +1189,8 @@ class Router:
         cur = 0
         n = len(path)
         while cur < n - 1:
+            if (cur & 63) == 0 and self._stop_reason:
+                return path
             best = cur + 1
             for k in range(n - 1, cur, -1):
                 if path[k][0] != path[cur][0]:
@@ -1143,12 +1377,17 @@ class Router:
         return res
 
     def _route_net_once(self, net: str) -> dict:
+        if self._needs_rebuild:
+            # 上一次提交失败时场里可能还留着「鬼铜」，先重建再继续
+            self.build()
+            self._needs_rebuild = False
         pads = self.board.pads_of(net)
         added_tracks: list[Track] = []
         added_vias: list[Via] = []
         cache: dict = {}
         attempts = 0
-        max_attempts = 2 * max(1, len(pads))
+        complete = False
+        max_attempts = 2 * max(1, len(pads)) + 3
         while attempts < max_attempts:
             if self._should_stop():
                 self._drop_staged(added_tracks, added_vias)
@@ -1157,6 +1396,7 @@ class Router:
             attempts += 1
             clusters = self._clusters(net)
             if len(clusters) <= 1:
+                complete = True
                 break
             best = None
             for i in range(len(clusters)):
@@ -1165,6 +1405,7 @@ class Router:
                     if best is None or d < best[0]:
                         best = (d, i, j)
             if best is None:
+                complete = len(clusters) <= 1
                 break
             _d, ci, cj = best
             starts = self._cells_of_cluster(net, clusters[ci])
@@ -1185,12 +1426,25 @@ class Router:
                 self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "no_path", "tracks": 0, "vias": 0}
             if len(path) <= 1:
-                break
+                # 起终点落在同一格但两簇并未真正合并（不同层/边界误差）：
+                # 这不是布通，继续循环也只是原地打转，直接判该网络失败。
+                self._drop_staged(added_tracks, added_vias)
+                return {"net": net, "ok": False, "reason": "zero_length",
+                        "tracks": 0, "vias": 0}
             path = self._smooth(path, net)
             tr, vi = self._commit(net, path)
             if self.opts.hard_check and not all(self._track_legal(t) for t in tr):
                 self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "clearance", "tracks": 0, "vias": 0}
+            # 孔距复核：同一网络连续两次连接可能把两个孔打得太近（staged 孔不在
+            # via_index 里），冲突就禁掉这些落孔格，让 A* 换路线，而不是硬落孔。
+            conflicts = self._via_conflicts(vi)
+            if conflicts:
+                ban = self._via_banned.setdefault(net, set())
+                for (bi, bj) in conflicts:
+                    ban.add(self.grid.idx(bi, bj))
+                self._via_cache.clear()
+                continue
             # 只挂到 board 上供下一次 _clusters 看见，不落进距离场/障碍索引
             for t in tr:
                 self.board.tracks.append(t)
@@ -1198,6 +1452,13 @@ class Router:
             for v in vi:
                 self.board.vias.append(v)
                 added_vias.append(v)
+                self._staged_vias.append(v)
+            if vi:
+                self._via_cache.clear()
+        if not complete:
+            # 尝试次数用尽仍不连通：绝不能当成布通（旧版这里会误报 ok=True）
+            self._drop_staged(added_tracks, added_vias)
+            return {"net": net, "ok": False, "reason": "attempts", "tracks": 0, "vias": 0}
         # 成功后统一登记（此刻才 stamp 场、插入空间索引）
         final_tracks = list(added_tracks)
         final_vias = list(added_vias)
@@ -1205,30 +1466,33 @@ class Router:
         for t in final_tracks:
             if not self._register_track(t):
                 # 硬复核失败：摘掉已登记的，整网失败
-                for t2 in final_tracks:
-                    if t2 in self.board.tracks:
-                        self.board.tracks.remove(t2)
-                for v2 in final_vias:
-                    if v2 in self.board.vias:
-                        self.board.vias.remove(v2)
+                self._remove_by_id(final_tracks, final_vias)
+                self._needs_rebuild = True
                 return {"net": net, "ok": False, "reason": "clearance", "tracks": 0, "vias": 0}
         for v in final_vias:
-            self._register_via(v)
+            if not self._register_via(v):
+                # 孔距在提交时被拒（浮点/顺序差异）：整网失败，别落下半张网
+                self._remove_by_id(final_tracks, final_vias)
+                self._needs_rebuild = True
+                return {"net": net, "ok": False, "reason": "hole_to_hole",
+                        "tracks": 0, "vias": 0}
+        # 最终复核：必须真的只剩一个连通簇。`len(path) <= 1` 曾经被当成
+        # “已经连通”，导致 3V3 这种多焊盘网络只连了 4/17 个焊盘也报 routed=1。
+        if len(self._clusters(net)) > 1:
+            self._remove_by_id(final_tracks, final_vias)
+            self._needs_rebuild = True
+            return {"net": net, "ok": False, "reason": "incomplete",
+                    "tracks": 0, "vias": 0}
         return {"net": net, "ok": True, "tracks": len(final_tracks), "vias": len(final_vias)}
 
     def _drop_staged(self, tracks: list[Track], vias: list[Via]) -> None:
-        for t in tracks:
-            try:
-                self.board.tracks.remove(t)
-            except ValueError:
-                pass
-        for v in vias:
-            try:
-                self.board.vias.remove(v)
-            except ValueError:
-                pass
+        """摘掉试布阶段的铜（按对象身份，绝不误删板上等值的既有铜）。"""
+        had_vias = bool(vias)
+        self._remove_by_id(tracks, vias)
         tracks.clear()
         vias.clear()
+        if had_vias:
+            self._via_cache.clear()
 
     def _cluster_distance(self, a: dict, b: dict) -> float:
         best = INF
@@ -1283,7 +1547,10 @@ class Router:
         self.board.tracks.append(t)
         return True
 
-    def _register_via(self, v: Via) -> None:
+    def _register_via(self, v: Via) -> bool:
+        """把过孔登记进板/距离场/孔索引；孔距不够则**拒绝登记**（返回 False）。"""
+        if not self._hole_clear(v.x, v.y, v.drill, staged=True):
+            return False
         cls = self.rules.class_of(v.net).name
         pad = self._max_clearance() + v.size / 2.0 + 0.4
         for li in range(len(self.layers)):
@@ -1298,6 +1565,7 @@ class Router:
         self.board.vias.append(v)
         # 新孔会改变「孔到孔」判定，旧的 via_ok 缓存必须作废
         self._via_cache.clear()
+        return True
 
     # ---- 全部 -------------------------------------------------------------
     def route_all(self) -> dict:
@@ -1320,86 +1588,137 @@ class Router:
         if self.opts.only_nets:
             only = set(self.opts.only_nets)
             order = [n for n in order if n in only]
-        total_run = len(order)
-        total_all = self.opts.progress_total or (self.opts.progress_base + total_run)
-        self._write_progress("build", done=0, total=total_run,
-                             remaining=order, force=True,
-                             extra={"total": total_all, "done": self.opts.progress_base})
+        # ---- GND：默认交给铺铜（先过滤，进度 total 才是真实要布的网络数） ----
+        deferred: list[str] = []
+        explicit_gnd = bool(self.opts.only_nets) and \
+            any(self._is_gnd(n) for n in self.opts.only_nets)
+        if self.opts.gnd_by_pour and not explicit_gnd:
+            deferred = sorted(n for n in order if self._is_gnd(n))
+            order = [n for n in order if not self._is_gnd(n)]
+        order = _dedup(order)
+        scope = list(order)
+        self._scope = set(scope)
+        self._tried_nets = set()
+        total_run = len(scope)
+        # 进度分母 = 整个任务要布的网络数，而不是「本次 scope」：
+        # --nets 调试 / 局部重布只布 2 个网络时，不能因为 2 个都通就报 100%。
+        routable_all = [n for n in nets_all
+                        if not (self.opts.gnd_by_pour and not explicit_gnd and self._is_gnd(n))]
+        if self.opts.progress_total:
+            total_all = int(self.opts.progress_total)
+        elif self.opts.only_nets:
+            total_all = max(len(routable_all), self.opts.progress_base + total_run)
+        else:
+            total_all = self.opts.progress_base + total_run
+        self._progress_total = total_all
+        self._write_progress("build", done=0, total=total_run, remaining=scope,
+                             force=True, attempted=0)
         self.build()
-        tracks_before, vias_before = len(self.board.tracks), len(self.board.vias)
-        if self.opts.gnd_by_pour:
-            is_gnd = lambda n: bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
-            # GND 交给铺铜 + 缝合孔：把整张 GND 网拆成几十个连接是纯浪费，
-            # 而且会占满 A* 预算。只有用户显式 --nets GND 时才真的走线。
-            explicit_gnd = bool(self.opts.only_nets) and any(is_gnd(n) for n in self.opts.only_nets)
-            if not explicit_gnd:
-                order = [n for n in order if not is_gnd(n)]
-                total_run = len(order)
-                total_all = self.opts.progress_total or (self.opts.progress_base + total_run)
-        results = []
-        queue = list(order)
+        # ---- 本轮基线：开始前已有的铜（resume 时这些铜一根都不许删） --------
+        self._snapshot_copper()
+        self._rolled_back = False
+        ok_nets: dict[str, bool] = {}
         tried: dict[str, int] = {}
-        done = 0
-        while queue:
-            if self._should_stop():
-                break
-            if self.opts.max_nets and done >= self.opts.max_nets:
-                self._stop_reason = "chunk_limit"
-                break
-            net = queue.pop(0)
-            self._write_progress("routing", net=net, done=done, total=total_run,
-                                 remaining=queue + [net], force=True)
-            res = self.route_net(net)
-            tried[net] = tried.get(net, 0) + 1
-            if res.get("stopped"):
-                # 把当前网络放回队首，下次 --resume 从这里继续
-                queue.insert(0, net)
-                break
-            if not res.get("ok") and self.opts.ripup and tried[net] <= self.opts.ripup_tries:
-                ripped = self._rip_for(net)
-                if ripped:
-                    # 拆线后必须重建距离场/障碍索引：否则被拆走的铜仍留在场里，
-                    # 后续 A* 会被「鬼铜」挡住，表现为怎么拆都布不通（1.1.x 已知问题）。
-                    self.build()
-                    for rn in ripped:
-                        if rn not in queue and tried.get(rn, 0) < self.opts.ripup_tries:
-                            queue.append(rn)
+        queue = list(scope)
+        try:
+            while queue:
+                if self._should_stop():
+                    break
+                if self.opts.max_nets and len(self._tried_nets) >= self.opts.max_nets:
+                    self._stop_reason = "chunk_limit"
+                    break
+                net = queue.pop(0)
+                self._write_progress("routing", net=net, done=len(ok_nets), total=total_run,
+                                     remaining=queue, force=True,
+                                     attempted=len(self._tried_nets))
+                res = self.route_net(net)
+                tried[net] = tried.get(net, 0) + 1
+                self._tried_nets.add(net)
+                if res.get("stopped"):
+                    # 把当前网络放回队首，下次 --resume 从这里继续
                     queue.insert(0, net)
-                    results = [r for r in results if r["net"] != net]
-                    self._write_progress("routing", net=net, done=done, total=total_run,
-                                         remaining=queue, force=True)
-                    continue
-            results.append(res)
-            done += 1
-            self._write_progress("routing", net=net, done=done, total=total_run,
-                                 remaining=queue, force=True)
-        final: dict[str, dict] = {}
-        for r in results:
-            final[r["net"]] = r
-        is_gnd = lambda n: bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
-        scope = [n for n in nets_all if not self.opts.only_nets or n in set(self.opts.only_nets)]
-        failed = sorted([n for n in scope if not final.get(n, {}).get("ok") and
-                         not (self.opts.gnd_by_pour and is_gnd(n))])
-        deferred = sorted([n for n in scope if not final.get(n, {}).get("ok") and
-                           self.opts.gnd_by_pour and is_gnd(n)])
-        routed = sorted([n for n in scope if final.get(n, {}).get("ok")])
-        routed_set = {r["net"] for r in results if r.get("ok")}
-        remaining = [n for n in order if n not in routed_set]
+                    break
+                if res.get("ok"):
+                    ok_nets[net] = True
+                elif self.opts.ripup and tried[net] <= self.opts.ripup_tries:
+                    ripped = self._rip_for(net)
+                    if ripped:
+                        # 拆的是整网（track+via）：被拆网络的「已布通」状态同时作废，
+                        # 否则会出现「结果说布通、板上其实没铜」。
+                        for rn in ripped:
+                            ok_nets.pop(rn, None)
+                        if self._should_stop():
+                            # 已经超预算/被取消：不再花几秒重建距离场，直接进收尾清理
+                            break
+                        # 拆线后必须重建距离场/障碍索引：否则被拆走的铜仍留在场里，
+                        # 后续 A* 会被「鬼铜」挡住，表现为怎么拆都布不通（1.1.x 已知问题）。
+                        self.build()
+                        for rn in ripped:
+                            if rn != net and rn not in queue and \
+                                    tried.get(rn, 0) < self.opts.ripup_tries:
+                                queue.append(rn)
+                        queue.insert(0, net)
+                        self._write_progress("routing", net=net, done=len(ok_nets),
+                                             total=total_run, remaining=queue, force=True,
+                                             attempted=len(self._tried_nets))
+                        continue
+                self._write_progress("routing", net=net, done=len(ok_nets), total=total_run,
+                                     remaining=queue, force=True,
+                                     attempted=len(self._tried_nets))
+        except BaseException:
+            # 异常/中断（含工具超时抛出的异常）：先把本轮失败铜回收再往上抛，
+            # 绝不把「半张网 + 孤儿孔」留给下一次运行。
+            try:
+                self._emergency_cleanup(ok_nets)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        # ---- 收尾 1：清掉「本轮新增、且没布通」的铜（成功的与历史铜保留） ----
+        success = {n for n in scope if ok_nets.get(n)}
+        cleared_t, cleared_v = self._clean_new_failed(self._scope, success)
+        # ---- 收尾 2：零成功回滚到开始前铜（resume 的既有成功铜不丢） --------
+        if self.opts.rollback_failed and not success and \
+                (self._base_tracks or self._base_vias):
+            self._rollback()
+        # ---- 收尾 3：失败网络的孤儿过孔（只拆 track 不拆 via 会累积 hole_to_hole）
+        orphan_v = self._clean_orphan_vias(self._scope, success)
+        routed = sorted(success)
+        remaining = [n for n in scope if n not in success]
+        remaining_untried = [n for n in remaining if n not in self._tried_nets]
+        failed = sorted(remaining)
         partial = bool(self._stop_reason) and bool(remaining)
+        resumable = bool(remaining)
+        net_stats = self._push_stats(self._base_tracks, self._base_vias)
+        done_all = self.opts.progress_base + len(routed)
+        if not remaining and done_all >= total_all and not self._stop_reason:
+            final_phase = "done"
+        elif not remaining:
+            # 子集跑完（--nets 调试 / 局部重布）：通的是这几个网络，不是整板
+            final_phase = "paused"
+        elif self._stop_reason:
+            final_phase = "paused"
+        else:
+            final_phase = "failed"
+        pct = 100.0 if final_phase == "done" else \
+            round(min(99.9, 100.0 * done_all / max(1, total_all)), 1)
         stats = {
-            "ok": (not failed) and (not partial),
+            "ok": not remaining,
             "partial": partial,
-            "resumable": partial,
+            "resumable": resumable,
             "stopped_reason": self._stop_reason,
             "remaining": remaining,
+            "remaining_untried": remaining_untried,
             "nets_total": len(nets_all),
             "nets_total_run": total_run,
+            "nets_attempted": len(self._tried_nets),
             "nets_routed": len(routed),
             "nets_failed": failed,
             "nets_deferred_to_pour": deferred,
             "neckdown_nets": sorted(self.neckdown_nets),
-            "tracks_added": len(self.board.tracks) - tracks_before,
-            "vias_added": len(self.board.vias) - vias_before,
+            **net_stats,
+            "cleared_tracks": cleared_t,
+            "cleared_vias": cleared_v + orphan_v,
+            "rolled_back": self._rolled_back,
             "length_mm": round(self.board.track_length(), 2),
             "seconds": round(_time.monotonic() - t0, 2),
             "grid": {"nx": self.grid.nx, "ny": self.grid.ny, "res": self.grid.res,
@@ -1411,35 +1730,55 @@ class Router:
                                ("rank", "net", "category", "priority", "class", "features")}
                               for r in scored.get("queue", [])[:20]],
             "methods": self.flags,
+            "progress_total": total_all,
+            "progress": {"phase": final_phase, "done": done_all, "total": total_all,
+                         "attempted": len(self._tried_nets), "percent": pct},
         }
-        self._finish_progress("paused" if partial else "done", stats)
+        self._finish_progress(final_phase, stats)
         return stats
 
+    _GND_RE = re.compile(r"(?i)(GND|AGND|PGND|DGND|VSS).*")
+
+    def _is_gnd(self, net: str) -> bool:
+        return bool(self._GND_RE.fullmatch(net or ""))
+
     def _rip_for(self, net: str) -> list[str]:
-        """拆掉挡路的异网走线。
+        """拆掉挡路的异网走线——**整网拆**（track + via），且只拆本轮 scope 内的网络。
 
         策略（Freerouting ``rip_remaining`` 的极简版）：在该网络所有焊盘的包围盒外扩
-        10 mm 的走廊里，按「宽度优先」拆最多 6 条非电源走线；被拆网络重新入队。
+        10 mm 的走廊里，按「宽度优先」挑最多 6 个非电源网络整网拆掉；被拆网络重新入队。
         电源/GND 不拆（它们本来就最宽，拆了会连带更多）。
+
+        v1.4.0 只拆 track、不拆 via：被拆网络重新入队后若再失败，旧过孔就永远留在板上
+        ——真实工程里累积成 240 孔 / 10 条 hole_to_hole。这里按网络整拆，
+        并且 resume 时绝不碰 `only_nets`（scope）之外的既有成功铜。
         """
-        import re as _re
-        is_power = lambda n: bool(_re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS|VCC|VDD|3V3|5V|VBUS|VIN|VOUT).*", n))
+        is_power = lambda n: bool(re.fullmatch(
+            r"(?i)(GND|AGND|PGND|DGND|VSS|VCC|VDD|3V3|5V|VBUS|VIN|VOUT).*", n))
         pads = self.board.pads_of(net)
         if not pads:
             return []
         bb = BBox.from_points([(p.x, p.y) for p in pads]).inflate(10.0)
-        cands = []
+        cands: list[tuple[float, str]] = []
         for t in list(self.board.tracks):
             if t.net == net or is_power(t.net):
                 continue
+            if self._scope is not None and t.net not in self._scope:
+                continue
             if t.bbox().intersects(bb):
-                cands.append((t.width, t))
-        cands.sort(key=lambda x: (-x[0], x[1].net))
+                cands.append((t.width, t.net))
+        cands.sort(key=lambda x: (-x[0], x[1]))
+        victims: list[str] = []
+        for (_w, n) in cands:
+            if n in victims:
+                continue
+            victims.append(n)
+            if len(victims) >= 6:
+                break
         removed: list[str] = []
-        for (_w, t) in cands[:6]:
-            if t in self.board.tracks:
-                self.board.tracks.remove(t)
-            removed.append(t.net)
+        for n in victims:
+            if self._remove_net_copper(n) > 0:
+                removed.append(n)
         return removed
 
 
@@ -1450,6 +1789,18 @@ def _sample(a, b, step):
     L = geom.distance(a, b)
     n = max(1, int(L / step))
     return [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n + 1)]
+
+
+def _dedup(seq: Iterable[str]) -> list[str]:
+    """去重且保持原顺序（进度 remaining / 网络队列共用）。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for x in seq:
+        if x in seen:
+            continue
+        seen.add(x)
+        out.append(x)
+    return out
 
 
 def _simplify_cells(path: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:

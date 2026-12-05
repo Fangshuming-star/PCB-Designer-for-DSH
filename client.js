@@ -174,6 +174,31 @@ window.__ModuleLoader__.load({
         action ? h('button', { style: S.btnPri, onClick: action }, actionLabel || '运行') : null)
     }
 
+    function LayoutAudit({ audit, p }) {
+      if (!audit) return null
+      const c = audit.counts || {}
+      const chips = [
+        ['板内', c.outside ? `${c.outside} 个板外` : '全部在板内', c.outside ? C.fail : C.pass],
+        ['接口贴边', c.connectors ? `${c.connectors} 个连接器` : '无', C.run],
+        ['重叠', c.overlaps ? `${c.overlaps} 对` : '0', c.overlaps ? C.fail : C.pass],
+        ['密度', `${Math.round((audit.density || 0) * 100)}%`, (audit.density || 0) > 0.7 ? C.blocked : C.pass],
+      ]
+      const issues = (audit.issues || []).slice(0, 4)
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT },
+          h('span', null, '布局审计'),
+          h('span', { style: { ...S.chip, color: audit.ok ? C.pass : C.fail } }, audit.ok ? '通过' : '有问题')),
+        h('div', { style: S.row }, chips.map(([k, v, color]) =>
+          h('span', { key: k, style: { ...S.chip, borderColor: color, color } }, `${k}：${v}`))),
+        issues.length ? h('div', null, issues.map((x, i) =>
+          h('div', { key: i, style: { ...S.item, borderLeftColor: x.severity === 'error' ? C.fail : C.blocked } },
+            h('div', null, h('b', null, x.kind || 'issue'), x.ref ? ` · ${x.ref}` : ''),
+            x.reason ? h('div', { style: S.muted }, x.reason) : null))) : null,
+        h('div', { style: S.row },
+          h('button', { style: S.btn, onClick: () => void p.run('place') }, '重新布局（严格模式）'),
+          h('span', { style: S.muted }, (audit.recommendations || []).slice(0, 1).join(''))))
+    }
+
     function Metrics({ stats, drc, route }) {
       const s = stats || {}
       const c = (drc && drc.counts) || {}
@@ -503,6 +528,7 @@ window.__ModuleLoader__.load({
             h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
           h(BoardView, { state: s, p }),
           h(Metrics, { stats: s.stats, drc: s.drc, route: s.route_last }),
+          h(LayoutAudit, { audit: s.layout_audit, p }),
           h('div', { style: S.sec }, h('div', { style: S.secT }, 'P0–P9 门控'), h(Gates, { gates: s.gates })),
           h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Svg, { html: s.graphs?.gates?.svg }))) : null,
         tab === 'network' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },

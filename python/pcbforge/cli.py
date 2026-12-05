@@ -244,15 +244,63 @@ def cmd_place(args) -> int:
     b = p.read_board(lib)
     if b is None:
         return _fail("缺 board.json（先跑 board）")
-    rep = place.auto_place(b, rs, place.PlaceOptions(margin=args.margin, gap=args.gap,
-                                                    iterations=args.iterations),
-                           policy=policy.load_board_policy(b))
+    blockmap = p.read_json("blockmap.json", None)
+    # 重新布局会移动器件，旧走线/过孔全部失效；不清掉就会在渲染图上留下
+    # “器件已挪走、铜还停在原地”的鬼铜，后面 P7 也分不清哪条是新的。
+    cleared_routing = len(b.tracks) + len(b.vias)
+    if cleared_routing:
+        b.tracks.clear()
+        b.vias.clear()
+        for z in b.zones:
+            z.filled = []
+        p.journal("place-cleared-routing", {"cleared": cleared_routing})
+    # 布局器在密板上对初始位置敏感；用同一份输入做 3 个确定性变体，取第一个
+    # 严格通过的结果，全部失败就恢复原板——不允许把「2 重叠/3 个未放置」写盘。
+    base = model.Board.from_dict(b.to_dict(), lib=lib)
+    variants = [(args.margin, args.gap, args.iterations), (0.8, 0.15, 320), (0.6, 0.25, 240)]
+    attempts: list[dict] = []
+    best_board, rep = None, None
+    for margin, gap, iterations in variants:
+        b = model.Board.from_dict(base.to_dict(), lib=lib)
+        try:
+            r = place.auto_place(b, rs, place.PlaceOptions(margin=margin, gap=gap,
+                                                           iterations=iterations),
+                                 policy=policy.load_board_policy(b),
+                                 blockmap=blockmap)
+        except Exception as e:  # noqa: BLE001
+            r = {"ok": False, "error": "place_exception", "hint": str(e)}
+        attempts.append({"margin": margin, "gap": gap,
+                         "ok": bool(r.get("ok")), "error": r.get("error"),
+                         "overlaps": r.get("overlaps"), "unplaced": r.get("unplaced")})
+        if r.get("ok"):
+            best_board, rep = b, r
+            break
+    if best_board is None:
+        b = base
+        rep = {"ok": False, "error": "layout_failed",
+               "hint": "3 个确定性布局变体都没有通过严格判定；原板未改动",
+               "attempts": attempts, "overlaps": 0, "unplaced": [],
+               "outside": [], "connector_edges": {}, "keepouts": []}
+    else:
+        b = best_board
+        rep["attempts"] = attempts
+    rep["cleared_routing"] = cleared_routing
     p.save_board(b)
     util.write_json(p.path("checks", "place.json"), rep)
+    from .audit import layout_audit
+    audit = layout_audit(b)
     g = p.gate("P6")
+    if g.ok and p.phase in ("P0", "P1", "P2", "P3", "P4", "P5"):
+        p.set_phase("P6", note="place 严格门控通过")
     _out({"ok": rep.get("ok") and g.ok, "place": {k: rep.get(k) for k in
-                                                  ("hpwl_before", "hpwl_after", "overlaps",
-                                                   "decoupled", "relocated")},
+                                                  ("ok", "error", "hint", "hpwl_before", "hpwl_after",
+                                                   "overlaps", "decoupled", "relocated", "outside",
+                                                   "unplaced", "connector_edges", "keepouts",
+                                                   "keepout_conflicts", "density", "blockmap",
+                                                   "cleared_routing", "attempts")},
+          "layout_audit": {k: audit.get(k) for k in ("ok", "counts", "density", "outside",
+                                                    "unplaced", "overlaps", "connectors",
+                                                    "inductor_missing_keepout", "issues")},
           "gate": g.as_dict()})
     return 0 if (rep.get("ok") and g.ok) else 1
 
@@ -394,9 +442,13 @@ def cmd_route(args) -> int:
                     if (scope is None or n in scope) and info["clusters"] > 1
                     and not (opts.gnd_by_pour and _is_gnd_net(n)))
     st["nets_failed"] = failed
-    st["nets_connected"] = sorted(n for n in conn if scope is None or n in scope)
+    routed = sorted(n for n, info in conn.items()
+                    if (scope is None or n in scope) and info["clusters"] <= 1
+                    and not (opts.gnd_by_pour and _is_gnd_net(n)))
+    st["nets_routed"] = len(routed)
+    st["nets_connected"] = routed
     st["ok"] = not failed
-    st["partial"] = False
+    st["partial"] = not st["ok"]
     if debug_nets:
         st["debug_nets"] = list(debug_nets)
     p.save_board(b)
@@ -406,12 +458,23 @@ def cmd_route(args) -> int:
         _out({"ok": st["ok"], "route": st, "debug": True,
               "note": "只布了 --nets 指定网络；结果写 checks/route-debug.json"})
         return 0 if st["ok"] else 1
+    if st["ok"] and p.phase in ("P0", "P1", "P2", "P3", "P4", "P5", "P6"):
+        p.set_phase("P7", note="route 全部网络连通")
     util.write_json(p.path("checks", "route.json"), st)
+    total = int(st.get("nets_total") or 0)
+    done = int(st.get("nets_routed") or 0)
+    remaining = st.get("remaining") or st.get("nets_failed") or []
     util.write_json(progress_path, {
         **(p.read_json("checks/route-progress.json", None) or {}),
-        "running": False, "phase": "done", "partial": False, "resumable": False,
-        "remaining": [], "percent": 100.0, "stop_reason": None,
-        "done": st.get("nets_total", 0), "total": st.get("nets_total", 0),
+        "running": False,
+        "phase": "done" if st["ok"] else "paused",
+        "partial": not st["ok"],
+        "resumable": not st["ok"],
+        "remaining": [] if st["ok"] else remaining,
+        "remaining_untried": [] if st["ok"] else st.get("remaining_untried", []),
+        "percent": 100.0 if st["ok"] else round(min(99.9, 100.0 * done / max(1, total)), 1),
+        "stop_reason": st.get("stopped_reason"),
+        "done": done, "total": total,
         "result": {k: st.get(k) for k in ("nets_total", "nets_routed", "nets_failed",
                                           "tracks_added", "vias_added", "length_mm")},
         "updated": util.now_iso(),
@@ -770,12 +833,20 @@ def cmd_panel(args) -> int:
 
     route_progress = p.read_json("checks/route-progress.json", None) or {}
     route_last = p.read_json("checks/route.json", None) or {}
+    layout_audit = None
+    if board is not None:
+        try:
+            from .audit import layout_audit as _audit
+            layout_audit = _audit(board)
+        except Exception:  # noqa: BLE001
+            layout_audit = None
     result = {
         "ok": True, "project": p.name, "root": p.root, "phase": p.phase,
         "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
         "size_source": size_source,
         "outline": [[round(x, 3), round(y, 3)] for x, y in (board.outline if board else [])],
         "footprints": fps, "drc": drc, "renders": renders, "actions": actions,
+        "layout_audit": layout_audit,
         "policy": active_policy,
         "policy_summary": scored.get("summary") or {},
         "policy_queue": (scored.get("queue") or [])[:120],
@@ -830,24 +901,71 @@ def cmd_rulebook(args) -> int:
 
 def cmd_bridge(args) -> int:
     from . import bridge
-    if args.action == "health":
+    action = getattr(args, "action", "status") or "status"
+    if action == "ensure":
+        _out(bridge.ensure(project=getattr(args, "project", None),
+                           launch_eda=getattr(args, "launch_eda", False),
+                           wait=getattr(args, "wait", 15.0)))
+        return 0
+    if action == "health":
         _out(bridge.health())
-    elif args.action == "probe":
+        return 0
+    if action == "windows":
+        _out(bridge.eda_windows())
+        return 0
+    if action == "select":
+        _out(bridge.select_window(getattr(args, "window", "") or ""))
+        return 0
+    if action == "probe":
         _out(bridge.probe())
-    elif args.action == "dump":
+    elif action == "dump":
         _out(bridge.dump_pcb(args.project or "."))
-    elif args.action == "drc":
+    elif action == "drc":
         _out(bridge.run_drc())
-    elif args.action == "shot":
+    elif action == "shot":
         _out(bridge.shot(args.project or ".", args.name or "easyeda-pcb.png"))
-    elif args.action == "exec":
+    elif action == "exec":
         _out(bridge.exec_js(args.code or "", yes=args.yes))
-    elif args.action == "apply":
+    elif action == "apply":
         ops = util.read_json(args.file or "", []) or []
         _out(bridge.apply_ops(ops, yes=args.yes))
     else:
-        _out(bridge.status())
+        _out(bridge.status(getattr(args, "project", None)))
     return 0
+
+
+def cmd_eda(args) -> int:
+    """嘉立创EDA 读写入口：status/ensure/project/schematic/import/shot。"""
+    from . import eda
+    action = getattr(args, "action", "status") or "status"
+    project = getattr(args, "project", None)
+    try:
+        if action == "status":
+            res = eda.status(project, launch_eda=getattr(args, "launch_eda", False))
+        elif action == "ensure":
+            res = eda.ensure(project, launch_eda=getattr(args, "launch_eda", False))
+        elif action == "project":
+            res = eda.project_summary(project)
+        elif action == "schematic":
+            res = eda.schematic(project, yes=getattr(args, "yes", False),
+                                name=getattr(args, "name", "") or "",
+                                stub=getattr(args, "stub", 1),
+                                max_components=getattr(args, "max_components", 0) or 0,
+                                launch_eda=getattr(args, "launch_eda", False))
+        elif action == "import":
+            res = eda.import_project(project, file=getattr(args, "file", "") or "",
+                                     yes=getattr(args, "yes", False),
+                                     name=getattr(args, "name", "") or "",
+                                     file_type=getattr(args, "type", "KiCad") or "KiCad",
+                                     launch_eda=getattr(args, "launch_eda", False))
+        elif action == "shot":
+            res = eda.shot(project, name=getattr(args, "name", "") or "")
+        else:
+            res = {"ok": False, "error": f"未知 eda 动作：{action}"}
+    except Exception as e:  # noqa: BLE001  工具入口不能把异常抛给会话
+        res = {"ok": False, "error": f"eda {action} 异常：{e}"}
+    _out(res)
+    return 0 if res.get("ok") else 1
 
 
 def cmd_report(args) -> int:
@@ -1003,12 +1121,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keyword", default=""); p.add_argument("--chapter", type=int, default=1)
     p.add_argument("--full", action="store_true"); p.set_defaults(func=cmd_rulebook)
 
-    p = sub.add_parser("bridge", help="嘉立创EDA 桥接（PC）"); p.add_argument("project", nargs="?")
+    p = sub.add_parser("bridge", help="嘉立创EDA 桥接（PC）")
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "health", "probe", "dump", "drc", "shot", "exec", "apply"])
+                   choices=["status", "health", "ensure", "windows", "select", "probe",
+                            "dump", "drc", "shot", "exec", "apply"])
+    p.add_argument("project", nargs="?", help="工程目录（dump/shot/apply 用）")
     p.add_argument("--code", default=""); p.add_argument("--file", default="")
     p.add_argument("--name", default=""); p.add_argument("--yes", action="store_true")
+    p.add_argument("--launch-eda", dest="launch_eda", action="store_true",
+                   help="bridge ensure 时顺带启动嘉立创EDA专业版")
+    p.add_argument("--wait", type=float, default=15.0, help="等待 /health 的秒数（默认 15）")
+    p.add_argument("--window", default="", help="select 时的 EDA windowId")
     p.set_defaults(func=cmd_bridge)
+
+    p = sub.add_parser("eda", help="嘉立创EDA 读写：状态/工程/原理图/导入/截图")
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["status", "ensure", "project", "schematic", "import", "shot"])
+    p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
+    p.add_argument("--yes", action="store_true", help="真正写入（默认 dry-run）")
+    p.add_argument("--file", default="", help="import 的 KiCad 工程 zip")
+    p.add_argument("--type", default="KiCad", help="import 的文件类型（默认 KiCad）")
+    p.add_argument("--name", default="", help="新工程名/截图文件名")
+    p.add_argument("--stub", type=int, default=1,
+                   help="每个网络引脚加的短线长度（原理图单位，1=10mil）")
+    p.add_argument("--max-components", dest="max_components", type=int, default=0,
+                   help="只落前 N 个器件（0=全部）")
+    p.add_argument("--launch-eda", dest="launch_eda", action="store_true",
+                   help="EDA 未启动时尝试自动启动")
+    p.set_defaults(func=cmd_eda)
 
     p = sub.add_parser("report", help="生成报告"); p.add_argument("project")
     p.set_defaults(func=cmd_report)

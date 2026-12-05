@@ -1,4 +1,4 @@
-# PCB Forge 交互面板（UI 方案）
+﻿# PCB Forge 交互面板（UI 方案）
 
 > **状态（v1.4.0）**：左侧导航「PCB Forge」整页已实现，含总览/网络拓扑/器件-网络关系/
 > DRC 热力/布线策略/AI 动作六个视图；策略编辑（方法勾选 + 六轴滑条 + 拖拽排序）保存到
@@ -71,7 +71,7 @@
 - Host 路由：`curl http://127.0.0.1:55494/pcb-forge/api/state?project=...` 返回 JSON；
 - 客户端：`/dsh-client/<package>/client.js` 可加载、无 console 错误；
 - 面板：在 DSH 右侧栏打开 PCB tab，逐块核对（截图留档）；
-- 回归：`node tests/plugin.test.mjs`、`node scripts/check.mjs`、Python 121 项。
+- 回归：`node tests/plugin.test.mjs`、`node scripts/check.mjs`、Python 164 项。
 
 ## 八、边界
 

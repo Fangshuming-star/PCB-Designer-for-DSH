@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * 打包自检：不装插件也能跑，用来在发版前确认「包结构 + 清单 + 技能 + 引擎」都完整。
  *
@@ -149,7 +149,7 @@ await check('python 引擎可导入', () => {
   return `pcbforge ${out.version}（python ${out.python}）`
 })
 
-await check('python 单测（121 项）', () => {
+await check('python 单测（164 项）', () => {
   if (skipPython) return 'skipped'
   const r = runPython(['-m', 'unittest', 'discover', '-s', 'tests'], { timeoutMs: 300_000 })
   if (r.skipped) return `SKIP：${r.reason}`
