@@ -83,7 +83,8 @@ test('面板路由：state/render/run/progress/policy/cancel', () => {
     assert.ok(paths.has(p), `缺路由 ${p}`)
   }
   const policy = ctx._routes.filter((r) => r.path === '/api/pcb-forge/policy')
-  assert.deepEqual(policy.map((r) => r.methods[0]).sort(), ['GET', 'POST'])
+  assert.equal(policy.length, 1, 'policy 路径只能注册一次')
+  assert.deepEqual(policy[0].methods.slice().sort(), ['GET', 'POST'])
 })
 
 test('技能注册带 frontmatter 与资源目录', () => {
