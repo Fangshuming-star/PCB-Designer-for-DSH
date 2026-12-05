@@ -57,7 +57,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
-            "commit": "bb1ada2ec97f9d15970a132c6104b696edcc7668"
+            "commit": "bf6802f2e9fbadef3471774dd1589e37b2e4a95b"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"
