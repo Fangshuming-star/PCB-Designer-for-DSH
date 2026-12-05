@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "title": {
+    "en": "PCB Forge index",
+    "zh": "PCB Forge 索引"
+  },
+  "description": {
+    "en": "A self-hosted DSH plugin market index for dsh-pcb-forge.",
+    "zh": "dsh-pcb-forge 的自托管 DSH 插件市场索引（format 1）。"
+  },
+  "metadata": {
+    "categories": {
+      "tools": {
+        "title": {
+          "en": "Tools & capabilities",
+          "zh": "工具与能力"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-pcb-forge",
+      "title": {
+        "en": "PCB Forge",
+        "zh": "PCB Forge"
+      },
+      "description": {
+        "en": "Draw real PCBs in DSH: netlist intake, auto-placement, A* routing with rip-up, ground pour, 76-rule DRC/DFM, and KiCad/EasyEDA/Gerber export, through 17 pcb_* tools and a bundled Python engine.",
+        "zh": "在 DSH 里真正画 PCB：网表导入、自动布局、A* 布线（含拆线重布）、铺铜、76 条 DRC/DFM 检查，并导出 KiCad / 嘉立创EDA / Gerber；17 个 pcb_* 工具 + 内置 Python 引擎。"
+      },
+      "icon": "https://raw.githubusercontent.com/Fangshuming-star/PCB-Designer-for-DSH/main/assets/icon-180.png",
+      "author": "Fangshuming-star",
+      "homepage": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH#readme",
+      "repository": {
+        "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH"
+      },
+      "metadata": {
+        "category": "tools",
+        "keywords": [
+          "pcb",
+          "eda",
+          "gerber",
+          "kicad",
+          "easyeda",
+          "autorouter",
+          "drc"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1765017600,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
+            "commit": "eb46565e6517ee6b7b64c9b23b22fa8430477af1"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        }
+      ]
+    }
+  ]
+}

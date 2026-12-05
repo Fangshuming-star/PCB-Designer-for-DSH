@@ -94,6 +94,13 @@ dsh-pcb-forge/
 └── scripts/ tests/         # JS 自检与测试
 ```
 
+## 发布
+
+- GitHub：<https://github.com/Fangshuming-star/PCB-Designer-for-DSH>
+- 插件市场：dshmarket 的目录来自 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)，
+  提交只需在那边加一个 YAML；完整步骤与已备好的条目见 [提交插件市场.md](提交插件市场.md)。
+- 自托管索引（不用审核，立刻可搜）：`market/index.json`，在 Plugins → Discover → Index sources 添加其 raw 地址。
+
 ## 已知边界（诚实清单）
 
 1. **P3 需要联网**抓原厂数据手册；离线时该门保持 blocked（fail-closed）。
