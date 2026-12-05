@@ -704,6 +704,7 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
     # 细化门只对「细化本身」负责：基准取贴边/去耦之后的状态，
     # 否则会把「把电容挪到 IC 旁边」导致的长线也算成布局变差。
     before = hpwl(board)
+    snapshot = {f.ref: (f.x, f.y, f.angle) for f in board.footprints}
     # 5) 力导向细化（带锚点弹簧，防止塌缩）
     _force_refine(board, weights, occ, opts, anchors)
     # 6) 方向与交换
@@ -733,6 +734,23 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
 
     after = hpwl(board)
     overlaps = _count_overlaps(board)
+    rolled_back = False
+    if overlaps > 0:
+        # 合法化仍压不掉残余重叠（板太挤 / 初始就重叠）→ 回滚到细化前的状态，
+        # 只有回滚确实更少重叠才接受，避免把已经合法的板越改越差。
+        refined = {f.ref: (f.x, f.y, f.angle) for f in board.footprints}
+        for f in board.footprints:
+            if f.ref in snapshot and not f.locked:
+                f.x, f.y, f.angle = snapshot[f.ref]
+        back = _count_overlaps(board)
+        if back < overlaps:
+            after = hpwl(board)
+            overlaps = back
+            rolled_back = True
+        else:
+            for f in board.footprints:
+                if f.ref in refined and not f.locked:
+                    f.x, f.y, f.angle = refined[f.ref]
     unplaced = [f.ref for f in board.footprints if f.courtyard_bbox().w <= 0]
     return {
         "ok": overlaps == 0,
@@ -741,6 +759,7 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         "hpwl_after": round(after, 3),
         "delta_pct": round((after - before) / before * 100, 2) if before > 0 else 0.0,
         "overlaps": overlaps,
+        "rolled_back": rolled_back,
         "relocated": fixed,
         "decoupled": decoupled,
         "snapped": snapped,
