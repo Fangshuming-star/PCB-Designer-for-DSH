@@ -4,6 +4,16 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-12-05
+
+### Changed
+- **UI naming**: the right-sidebar tab and the new dock button are both labelled **PCB Forge**.
+- **Three entry points** for the panel, so it appears even when the right sidebar is replaced by a
+  third-party sidebar plugin: `sidebar.right.pane.tab` + `.title`, and a **`conversation.composer.dock`
+  button "PCB Forge"** that opens the same panel as a full-height overlay.
+- `dsh.client.inject` is now empty: the client module only needs the baseline `slots` service, and a
+  missing inject target would have skipped the whole module.
+
 ## [1.1.2] — 2026-12-05
 
 ### Added

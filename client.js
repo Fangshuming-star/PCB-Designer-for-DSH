@@ -196,14 +196,56 @@ window.__ModuleLoader__.load({
     }
 
     function Title() {
-      return h('span', { style: { fontSize: 12, fontWeight: 600 } }, 'PCB')
+      return h('span', { style: { fontSize: 12, fontWeight: 600 } }, 'PCB Forge')
+    }
+
+    function Overlay({ onClose }) {
+      return h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,.55)',
+          display: 'flex', justifyContent: 'flex-end',
+        },
+      },
+        h('div', {
+          style: {
+            width: 'min(560px, 94vw)', background: '#141414', color: '#eee',
+            borderLeft: '1px solid #3a3a3a', display: 'flex', flexDirection: 'column',
+          },
+        },
+          h('div', {
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                     padding: '8px 10px', borderBottom: '1px solid #333' },
+          },
+            h('b', { style: { fontSize: 13 } }, 'PCB Forge'),
+            h('button', { style: S.btn, onClick: onClose }, '关闭')),
+          h('div', { style: { flex: 1, overflow: 'auto' } }, h(Panel))))
+    }
+
+    function DockButton() {
+      const [open, setOpen] = useState(false)
+      return h('div', { style: { display: 'inline-flex', gap: 6, alignItems: 'center' } },
+        h('button', {
+          style: { ...S.btn, borderColor: '#1f7a4d', fontWeight: 600 },
+          title: '打开 PCB Forge 面板',
+          onClick: () => setOpen(true),
+        }, 'PCB Forge'),
+        open ? h(Overlay, { onClose: () => setOpen(false) }) : null)
     }
 
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'pcb-forge' }, Panel))
-        ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'pcb-forge' }, Title))
+        const reg = (slot, comp, key) => {
+          try {
+            ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, key: key || 'pcb-forge' }, comp))
+          } catch {
+            /* 该插槽不存在时忽略，其它入口仍可用 */
+          }
+        }
+        // 三处入口：右侧栏 tab（有则用）、标题、输入框 dock 按钮（兜底，必然可见）
+        reg('sidebar.right.pane.tab', Panel)
+        reg('sidebar.right.pane.tab.title', Title)
+        reg('conversation.composer.dock', DockButton, 'pcb-forge-dock')
       },
     }
   },
