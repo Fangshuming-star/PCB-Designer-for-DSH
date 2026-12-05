@@ -66,6 +66,7 @@ class PlaceOptions:
     edge_tolerance: float = 1.5       # 距板边 <= 该值即视为「已贴边」，不再挪动
     edge_max: float = CONNECTOR_EDGE_MAX   # 连接器到板边的硬上限
     max_density: float = DENSITY_MAX       # courtyard 面积 / 可用面积 上限
+    allow_barrier: bool = False            # 允许 2×20 排母这类长条横穿板中央（默认禁止）
 
 
 # --------------------------------------------------------------------------- #
@@ -1450,9 +1451,10 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
                                                 board.fp(r).courtyard_bbox().h, r)):
         f = board.fp(r)
         b = f.courtyard_bbox()
-        # 先试「中心偏右」的模块座位，再退回原位置；不要因为原位置碰巧合法就保留——
-        # 原位置常是 pcb_board 的 (0,0)/旧布局，后续 L1 keepout 会压上来。
-        tx = min(bb.x1 - b.w / 2 - 0.5, bb.cx + b.w / 2 + 5.0)
+        # 2×20 核心板座长 51 mm，放在板中间必然把 40×60 板切成两半，布线
+        # 要绕整条排母。把它压到板边（右侧），让出整块连续布线区；其他器件
+        # 和接口都在它左侧排布，排母不再成为横穿全板的障碍。
+        tx = bb.x1 - b.w / 2 - 0.5
         pos = _legalize(board, occ, r, (tx, bb.cy))
         if pos is None and occ.inside(b) and occ.free(r, b):
             pos = (f.x, f.y)
@@ -1463,6 +1465,26 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         occ.add(r, f.courtyard_bbox())
         anchors[r] = pos
         module_fixed.add(r)
+
+    # 2c) 大器件屏障：2×20 排母长 51 mm，若被安装孔挤到板中央，它会把整块板
+    #     切成两半；这种布局不能靠“0 重叠”放行，直接判机械冲突并让调用方重选方案。
+    if module_fixed and not opts.allow_barrier:
+        from .audit import _barriers
+        barriers = [x for x in _barriers(board) if x.get("ref") in module_fixed]
+        if barriers:
+            hp = round(hpwl(board), 3)
+            return {
+                "ok": False, "error": "mechanical_conflict",
+                "hint": ("2×20 核心板座长 51.4 mm，在 40×60 板 + 四角 M2 孔位下"
+                         "没有合法贴边位；继续摆只会把板切成两半。"
+                         "要么删掉 J2 直接集成 STC32G（LQFP64），"
+                         "要么改成两排短排母/移安装孔/加大板框。"),
+                "barriers": barriers, "hpwl_before": hp, "hpwl_after": hp,
+                "overlaps": _count_overlaps(board), "outside": _outside_report(board, bb, poly),
+                "unplaced": [x["ref"] for x in barriers], "connector_edges": {},
+                "keepouts": [], "inductor_missing_keepout": [], "density": _density_stats(board, bb, opts.max_density),
+                "keepout_conflicts": [], "attempts": [],
+            }
 
     # 3) 连接器先贴边
     snapped, conn_report = (0, {})

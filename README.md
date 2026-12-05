@@ -1,7 +1,7 @@
-﻿# PCB Forge for DeepSeek Harness
+# PCB Forge for DeepSeek Harness
 
 > 在 DSH 里真正画 PCB 的插件：网表 → 自动布局 → A* 布线（策略可编排）→ 铺铜 → DRC/DFM → Gerber/KiCad/嘉立创导出 → 三评审 → 冻结出图。
-> 19 个 `pcb_*` 工具 + `pcb-forge` 技能 + 随包分发的 Python 引擎，**本地运行、不联网、不依赖 KiCad/嘉立创客户端**。
+> 20 个 `pcb_*` 工具 + `pcb-forge` 技能 + 随包分发的 Python 引擎，**本地运行、不联网、不依赖 KiCad/嘉立创客户端**。
 > 图形化工作台：门控图 / 网络拓扑 / 器件-网络关系 / DRC 热力 / 策略雷达 / 优先级条形图（全部离线 SVG）。
 
 [![CI](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml/badge.svg)](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml)
@@ -14,7 +14,7 @@
 
 一个 **DSH 插件包（bundle）**：
 
-- **Host 插件**：`lib/index.js` 用 `ctx.tools.register()` 注册 19 个工具，用 `ctx.skills.register()` 注册技能；
+- **Host 插件**：`lib/index.js` 用 `ctx.tools.register()` 注册 20 个工具，用 `ctx.skills.register()` 注册技能；
 - **技能**：`skills/pcb-forge/SKILL.md` + 12 个角色提示词 + 4 篇流程文档；
 - **引擎**：`python/pcbforge/`（约 1 万行纯 Python），工具调用 `python -m pcbforge <cmd>` 拿 JSON。
 
@@ -59,7 +59,7 @@ DRC 0 error、导出 KiCad + Gerber + BOM/CPL、渲染三视图、生成 SHA-256
 想自己核对引擎（不经过模型）：
 
 ```bash
-python -m unittest discover -s python/tests    # 164 项
+python -m unittest discover -s python/tests    # 167 项
 node --test tests/                             # 插件 JS 侧
 node scripts/check.mjs                         # 打包自检
 ```
@@ -68,7 +68,7 @@ node scripts/check.mjs                         # 打包自检
 
 `pcb_status` `pcb_init` `pcb_demo` `pcb_plan` `pcb_select` `pcb_netlist` `pcb_board`
 `pcb_place` `pcb_route` `pcb_pour` `pcb_drc` `pcb_render` `pcb_export` `pcb_review`
-`pcb_gate` `pcb_report` `pcb_gateway` `pcb_eda` `pcb_rulebook`
+`pcb_gate` `pcb_report` `pcb_gateway` `pcb_eda` `pcb_team` `pcb_rulebook`
 
 每个工具都是**固定动作**，不提供任意 shell / 任意 Python 执行入口；超时与输出上限内建；
 失败返回 `{ ok:false, error }`，不会把异常抛给会话。
@@ -89,7 +89,7 @@ dsh-pcb-forge/
 ├── lib/index.js            # Host 插件：18 工具 + 技能 + 面板路由
 ├── client.js               # 左侧导航「PCB Forge」图形化工作台
 ├── python/pcbforge/        # 引擎（布局/布线/策略/DRC/铺铜/导出/门控/评审）
-├── python/tests/           # 164 项 Python 单测
+├── python/tests/           # 167 项 Python 单测
 ├── skills/pcb-forge/       # SKILL.md + prompts/ + docs/
 ├── locale/{en,zh}.json     # 插件标题/描述
 ├── docs/DETAIL.md          # 插件详情页

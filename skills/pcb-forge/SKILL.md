@@ -11,7 +11,7 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 
 ## 0. 在 DSH 里怎么用（插件版）
 
-本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 18 个 `pcb_*` 工具，直接调用即可，
+本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 20 个 `pcb_*` 工具，直接调用即可，
 **不需要**你在终端里敲 `python -m pcbforge`：
 
 | 工具 | 作用 |
@@ -30,8 +30,25 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 | `pcb_render` | 三视图 SVG/PNG + 有效性检查 |
 | `pcb_export` | KiCad / epcb / Gerber / BOM+CPL |
 | `pcb_review` | 三评审（init / merge / checklist） |
+| `pcb_team` | **多子智能体**：plan 规划审查 / review 三独立评审 / status |
 | `pcb_gate` | P0–P9 门控 |
 | `pcb_rulebook` | 手册检索 / 整章 / 签收（需 `PCB_FORGE_RULEBOOK`） |
+| `pcb_gateway` / `pcb_eda` | 嘉立创EDA 联调 / 原理图落图 / KiCad 导入 / 截图 |
+
+### 0.0 强制多子智能体流程（新任务第一步）
+
+**任何画板、改板、检查任务，主 AI 不得先自己动手，也不得自己评审自己。**
+
+1. 先 `pcb_team action=plan`（目标是集成 MCU 时加 `integrated:true`）。它会：
+   - 跑确定性审计（板外/重叠/屏障/keepout/DRC/布线/需求冲突）；
+   - 生成 `reviews/pcb|manufacturing|project.json` 模板；
+   - 派 3 个规划审查子智能体（requirements / layout / routing），结果写 `reviews/team-plan.json`。
+2. 按 plan 的 findings 修输入；**有 error 不进入布局/布线**。
+3. 布局/布线后调 `pcb_team action=review`：派 3 个 **独立** 评审子智能体，分别填 PCB / 可制造性 / 项目总体评审；子智能体只读工程、只写自己的 review JSON。
+4. 再用 `pcb_team action=status` 或 `pcb_review merge` 看合并结果；三份评审必须不同 reviewer、每项有证据、DRC error=0，否则 fail。
+5. 主 AI 只能在子智能体返回后做集成/修复；**不得代填评审、不得把子智能体失败写成通过**。
+
+复杂项目可继续按 `plan.tasks` 的 `role` 增加子智能体；子智能体之间不共享结论，必须各自读文件。
 
 调用纪律：
 1. **先 `pcb_status`** 看阶段与门控，再决定下一步；不要凭对话记忆假设状态。

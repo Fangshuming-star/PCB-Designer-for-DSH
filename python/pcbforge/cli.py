@@ -286,9 +286,11 @@ def cmd_place(args) -> int:
         rep["attempts"] = attempts
     rep["cleared_routing"] = cleared_routing
     p.save_board(b)
-    util.write_json(p.path("checks", "place.json"), rep)
     from .audit import layout_audit
     audit = layout_audit(b)
+    rep["barriers"] = audit.get("barriers") or []
+    rep["routing"] = audit.get("routing") or {}
+    util.write_json(p.path("checks", "place.json"), rep)
     g = p.gate("P6")
     if g.ok and p.phase in ("P0", "P1", "P2", "P3", "P4", "P5"):
         p.set_phase("P6", note="place 严格门控通过")
@@ -297,9 +299,10 @@ def cmd_place(args) -> int:
                                                    "overlaps", "decoupled", "relocated", "outside",
                                                    "unplaced", "connector_edges", "keepouts",
                                                    "keepout_conflicts", "density", "blockmap",
-                                                   "cleared_routing", "attempts")},
+                                                   "cleared_routing", "attempts", "barriers", "routing")},
           "layout_audit": {k: audit.get(k) for k in ("ok", "counts", "density", "outside",
                                                     "unplaced", "overlaps", "connectors",
+                                                    "barriers", "routing",
                                                     "inductor_missing_keepout", "issues")},
           "gate": g.as_dict()})
     return 0 if (rep.get("ok") and g.ok) else 1
@@ -968,6 +971,26 @@ def cmd_eda(args) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_team(args) -> int:
+    """团队编排：plan/status/merge（真正派子智能体由 Host 侧 pcb_team 工具做）。"""
+    from . import team
+    action = getattr(args, "action", "plan") or "plan"
+    project = getattr(args, "project", None)
+    try:
+        if action == "plan":
+            res = team.plan(project, integrated=bool(getattr(args, "integrated", False)))
+        elif action == "status":
+            res = team.status(project)
+        elif action == "merge":
+            res = team.merge(project)
+        else:
+            res = {"ok": False, "error": f"未知 team 动作：{action}"}
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "error": f"team {action} 异常：{e}"}
+    _out(res)
+    return 0 if res.get("ok") else 1
+
+
 def cmd_report(args) -> int:
     p = Project(args.project)
     b = p.read_board(_lib(p))
@@ -1149,6 +1172,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--launch-eda", dest="launch_eda", action="store_true",
                    help="EDA 未启动时尝试自动启动")
     p.set_defaults(func=cmd_eda)
+
+    p = sub.add_parser("team", help="多子智能体规划/评审：plan/status/merge")
+    p.add_argument("action", nargs="?", default="plan", choices=["plan", "status", "merge"])
+    p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
+    p.add_argument("--integrated", action="store_true",
+                   help="目标是集成 MCU（例如 STC32G LQFP48），用于检查 J2 核心板座是否该删")
+    p.set_defaults(func=cmd_team)
 
     p = sub.add_parser("report", help="生成报告"); p.add_argument("project")
     p.set_defaults(func=cmd_report)

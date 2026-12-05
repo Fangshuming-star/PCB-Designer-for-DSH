@@ -465,6 +465,16 @@ def _gate_p6(p: Project) -> GateResult:
             checks.append(GateCheck("keepout_conflicts", True,
                                     f"提示：{len(conflicts)} 个器件与 keepout 相交（布线仍禁入）",
                                     "checks/place.json"))
+        barriers = place.get("barriers") or []
+        if barriers:
+            checks.append(GateCheck("barriers", False,
+                                    f"大器件把板切成两半：{', '.join(str(x.get('ref')) for x in barriers[:6])}",
+                                    "checks/place.json"))
+        routing = place.get("routing") or {}
+        if routing.get("total") is not None:
+            checks.append(GateCheck("routing_crossings", True,
+                                    f"提示：网络包络内无关器件 {routing.get('total')} 颗（越少越好）",
+                                    "checks/place.json"))
     else:
         checks.append(GateCheck("place_report", False, "缺 checks/place.json", ""))
     ok = all(c.ok for c in checks)

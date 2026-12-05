@@ -70,6 +70,67 @@ def _zone_covers(z: Zone, b: BBox) -> bool:
         return False
 
 
+def _barriers(board: Board) -> list[dict]:
+    """大器件是否横穿板中央：2×20 排母这类 50 mm 长条是典型布线屏障。"""
+    bb = board.bbox()
+    out = []
+    for f in board.footprints:
+        try:
+            b = f.courtyard_bbox()
+        except KeyError:
+            continue
+        spans_y = b.h >= 0.55 * bb.h and b.y0 < bb.y0 + 0.15 * bb.h and b.y1 > bb.y1 - 0.15 * bb.h
+        spans_x = b.w >= 0.55 * bb.w and b.x0 < bb.x0 + 0.15 * bb.w and b.x1 > bb.x1 - 0.15 * bb.w
+        # 只在“长边所对应的方向”认板边：竖长条贴左/右板边不算屏障，
+        # 但上下顶到边、左右却在板中央，仍然是横切板子的屏障。
+        if spans_y:
+            at_edge = b.x0 <= bb.x0 + 2.0 or b.x1 >= bb.x1 - 2.0
+        else:
+            at_edge = b.y0 <= bb.y0 + 2.0 or b.y1 >= bb.y1 - 2.0
+        if (spans_y or spans_x) and not at_edge:
+            out.append({"ref": f.ref, "fp": f.fp,
+                        "reason": "大器件纵贯板中央，会把布线通道切成两半",
+                        "bbox": [round(b.x0, 2), round(b.y0, 2), round(b.x1, 2), round(b.y1, 2)]})
+    return out
+
+
+def route_crossings(board: Board, max_nets: int = 240) -> dict[str, Any]:
+    """估算“某网络的最短包络里压着多少颗无关器件”。
+
+    这不是实际走线，而是布局阶段能快速算出的可布线性代理：网络包络越干净，
+    后面 A* 越少被无关器件逼着绕行。按网络返回明细，便于定位“哪根线穿过一堆东西”。
+    """
+    total = 0
+    detail: list[dict] = []
+    fps = list(board.footprints)
+    for net in board.net_names():
+        if len(detail) >= max_nets:
+            break
+        pads = board.pads_of(net)
+        refs = {p.ref for p in pads}
+        if len(refs) < 2 or len(pads) < 2:
+            continue
+        xs = [p.x for p in pads]
+        ys = [p.y for p in pads]
+        b = BBox(min(xs) - 0.6, min(ys) - 0.6, max(xs) + 0.6, max(ys) + 0.6)
+        blockers = 0
+        for f in fps:
+            if f.ref in refs:
+                continue
+            try:
+                fb = f.courtyard_bbox()
+            except KeyError:
+                continue
+            # 用中心点判断，避免把网络端点自己的连接器/去耦电容算成阻挡
+            if b.contains_point((fb.cx, fb.cy)):
+                blockers += 1
+        total += blockers
+        detail.append({"net": net, "blockers": blockers,
+                       "bbox": [round(b.x0, 2), round(b.y0, 2), round(b.x1, 2), round(b.y1, 2)]})
+    detail.sort(key=lambda x: (-x["blockers"], x["net"]))
+    return {"total": total, "nets": len(detail), "worst": detail[:12]}
+
+
 def layout_audit(board: Board, edge_tolerance: float = 3.0,
                  density_limit: float = 0.85) -> dict[str, Any]:
     """返回结构化审计结果；`ok=False` 时不应放行 P6。"""
@@ -147,7 +208,21 @@ def layout_audit(board: Board, edge_tolerance: float = 3.0,
         issues.append({"kind": "gnd_pour", "severity": "warn", "ref": "GND",
                        "reason": f"GND 有 {gnd_pads} 个焊盘，但没有 GND 铺铜 zone"})
 
+    barriers = _barriers(board)
+    for b in barriers:
+        issues.append({"kind": "barrier", "severity": "error", **b})
+    routing = route_crossings(board)
+    if routing["total"] > max(24, len(fps) // 2):
+        issues.append({"kind": "routing_crossings", "severity": "warn", "ref": "-",
+                       "reason": f"网络包络内平均压着 {routing['total']} 颗无关器件"
+                                 f"（最差：{', '.join(x['net'] for x in routing['worst'][:4])}）"})
+
     recs = []
+    if barriers:
+        recs.append("大器件在板中央形成屏障：先移到板边，或改两排短排母/直接集成 MCU；"
+                    "40×60 上的 2×20 排母与四角 M2 孔位天然冲突")
+    if routing["total"] > max(24, len(fps) // 2):
+        recs.append("把同一网络的器件聚到同一走廊；无关器件移出网络包络，减少 A* 绕行")
     if outside:
         recs.append("先把板外器件移回板内：重新跑 pcb_place（严格模式）或手动给坐标")
     if unplaced:
@@ -177,6 +252,8 @@ def layout_audit(board: Board, edge_tolerance: float = 3.0,
         "unplaced": unplaced,
         "overlaps": overlaps,
         "connectors": connectors,
+        "barriers": barriers,
+        "routing": routing,
         "inductor_missing_keepout": inductor_missing,
         "issues": issues,
         "recommendations": recs,

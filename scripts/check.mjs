@@ -149,7 +149,7 @@ await check('python 引擎可导入', () => {
   return `pcbforge ${out.version}（python ${out.python}）`
 })
 
-await check('python 单测（164 项）', () => {
+await check('python 单测（167 项）', () => {
   if (skipPython) return 'skipped'
   const r = runPython(['-m', 'unittest', 'discover', '-s', 'tests'], { timeoutMs: 300_000 })
   if (r.skipped) return `SKIP：${r.reason}`

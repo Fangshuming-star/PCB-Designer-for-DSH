@@ -1,8 +1,27 @@
-﻿# Changelog
+# Changelog
 
 All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.5.0] — 2026-12-06
+
+### Added — 插件内 PCB 检查 AI / 多子智能体
+- 新增 `pcb_team`：Host 侧通过 `ctx.subagents` 真正派子智能体，不是让主 AI 自评。
+  - `plan`：确定性审计（板外/重叠/大器件屏障/keepout/DRC/布线/需求冲突）+ 3 个规划审查子智能体
+    （requirements / layout / routing），结果写 `reviews/team-plan.json`。
+  - `review`：派 PCB / 可制造性 / 项目总体 3 个独立评审子智能体，分别填 40/35/30 项清单，
+    再用 `review.merge` fail-closed 合并；不同 reviewer、每项证据、DRC 0 error 缺一不可。
+  - `status`：看最近团队结果。
+- 新增 `python/pcbforge/team.py` 与 `pcbforge team plan|status|merge` CLI。
+- 文档/技能强制：任何画板/改板先 `pcb_team plan`，P6/P8 前必须 `pcb_team review`；
+  主 AI 不得代填、不得把子智能体失败写成通过。
+
+### Added — 布局可布线性检查
+- `layout_audit` 新增 `barriers`：2×20 排母这类 55% 板长器件若横在板中央直接 error；
+  新增 `routing`：网络包络内无关器件计数，给布局提供“可布线”代理指标。
+- `pcb_place` 遇到大器件屏障直接 `mechanical_conflict`，不再生成“0 重叠但把板切成两半”的布局。
+- P6 增加 `barriers` / `routing_crossings` 检查。
 
 ## [1.4.1] — 2026-12-06
 
