@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "description": "PCB Forge for DeepSeek Harness: a complete PCB layout agent — schematic/netlist intake, auto-placement, A* routing with rip-up, copper pour, 76-rule DRC/DFM, Gerber/KiCad/EasyEDA export, SVG/PNG visual checks, P0–P9 gates, three-reviewer sign-off. Ships 17 pcb_* tools and the pcb-forge skill with a bundled Python engine.",
   "author": "pcb-forge contributors",

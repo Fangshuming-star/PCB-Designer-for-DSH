@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
       const [tick, setTick] = useState(0)
       const load = useCallback(async () => {
         try {
-          setState(await getJson('/pcb-forge/api/state'))
+          setState(await getJson('/api/pcb-forge/state'))
           setErr(null)
         } catch (e) {
           setErr(String(e && e.message ? e.message : e))
@@ -81,14 +81,14 @@ window.__ModuleLoader__.load({
         const t = setInterval(() => void load(), 8000)
         return () => clearInterval(t)
       }, [load])
-      const run = useCallback(async (task) => {
+      const run = useCallback(async (task, project) => {
         setBusy(true)
         try {
-          await fetch('/pcb-forge/api/run', {
+          await fetch('/api/pcb-forge/run', {
             method: 'POST',
             credentials: 'include',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ task }),
+            body: JSON.stringify({ task, project }),
           })
         } finally {
           setBusy(false)
@@ -173,11 +173,11 @@ window.__ModuleLoader__.load({
             h('div', { style: S.mono }, s.root || '')),
           h('div', { style: { display: 'flex', gap: 6 } },
             h('button', { style: S.btn, onClick: () => void p.load(), disabled: p.busy }, '刷新'),
-            h('button', { style: S.btnPri, onClick: () => void p.run('drc'), disabled: p.busy }, p.busy ? '运行中…' : '跑 DRC'))),
+            h('button', { style: S.btnPri, onClick: () => void p.run('drc', s.root), disabled: p.busy }, p.busy ? '运行中…' : '跑 DRC'))),
         h('div', { style: S.row }, views.map(([v, label]) =>
           h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
         h('img', {
-          src: `/pcb-forge/api/render?view=${p.view}&t=${p.tick}`,
+          src: `/api/pcb-forge/render?view=${p.view}&t=${p.tick}`,
           style: S.img,
           alt: 'board',
         }),
