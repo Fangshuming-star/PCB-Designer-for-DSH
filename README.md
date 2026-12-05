@@ -3,7 +3,7 @@
 > 在 DSH 里真正画 PCB 的插件：网表 → 自动布局 → A* 布线 → 铺铜 → DRC/DFM → Gerber/KiCad/嘉立创导出 → 三评审 → 冻结出图。
 > 17 个 `pcb_*` 工具 + `pcb-forge` 技能 + 随包分发的 Python 引擎，**本地运行、不联网、不依赖 KiCad/嘉立创客户端**。
 
-[![CI](https://github.com/your-org/dsh-pcb-forge/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![CI](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml/badge.svg)](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
