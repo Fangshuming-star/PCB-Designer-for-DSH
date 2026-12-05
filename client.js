@@ -141,10 +141,17 @@ window.__ModuleLoader__.load({
     }
 
     function Actions({ actions }) {
-      const list = (actions || []).slice(-10).reverse()
+      const all = actions || []
+      const last = all.length ? all[all.length - 1] : null
+      const running = last && last.phase === 'start' ? last : null
+      const list = all.filter((a) => a.phase !== 'start').slice(-10).reverse()
+      const elapsed = running ? Math.max(0, Math.round((Date.now() - new Date(running.ts).getTime()) / 1000)) : 0
       return h('div', { style: S.sec },
-        h('div', { style: S.secT }, 'AI 最近动作'),
-        list.length === 0 ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）') :
+        h('div', { style: S.secT }, 'AI 动作'),
+        running ? h('div', { style: { ...S.item, borderLeftColor: '#1b5e9e' } },
+          h('div', { style: S.mono }, '进行中 · ', running.tool, ' · ', `${elapsed}s`),
+          h('div', { style: S.muted }, JSON.stringify(running.args || {}))) : null,
+        list.length === 0 && !running ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）') :
           list.map((a, i) => h('div', { key: i, style: { ...S.item, borderLeftColor: a.ok ? C.pass : C.fail } },
             h('div', { style: S.mono }, new Date(a.ts).toLocaleTimeString(), ' · ', a.tool, ' · ', `${a.ms} ms`),
             h('div', { style: S.muted }, a.ok ? 'ok' : `失败：${a.error || ''}`))))

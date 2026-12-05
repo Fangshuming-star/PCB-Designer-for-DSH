@@ -4,6 +4,21 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] — 2026-12-05
+
+### Added
+- **`pcb_gateway` tool + `python -m pcbforge gateway`**: checks the EasyEDA Pro prerequisites
+  (desktop process, Run API Gateway port 49620–49629, bridge-server extension) and returns the
+  exact next steps. On this machine it correctly reports both checks failed, which is why the
+  earlier bridge attempt could not connect.
+- **In-flight progress**: every tool now writes an `actions.jsonl` entry with `phase: "start"`
+  before it runs and `phase: "end"` after it finishes, so the panel can show
+  "进行中 · pcb_route · 42s" instead of only the finished history.
+
+### Known issues
+- The right-sidebar panel still requires a **DSH restart** (not just a page refresh): client
+  modules are enumerated when the host boots.
+
 ## [1.1.1] — 2026-12-05
 
 Multi-AI review fixes (two independent reviewers: engine + plugin/UI).
