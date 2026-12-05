@@ -26,8 +26,8 @@
         "zh": "PCB Forge"
       },
       "description": {
-        "en": "Draw real PCBs in DSH: netlist intake, auto-placement, A* routing with rip-up, ground pour, 76-rule DRC/DFM, KiCad/EasyEDA/Gerber export, plus a right-sidebar panel that shows the board, gates, DRC and AI actions while you edit.",
-        "zh": "在 DSH 里真正画 PCB：网表导入、自动布局、A* 布线（含拆线重布）、铺铜、76 条 DRC/DFM 检查，并导出 KiCad / 嘉立创EDA / Gerber；17 个 pcb_* 工具 + 内置 Python 引擎。"
+        "en": "Draw real PCBs in DSH: netlist intake, policy-driven auto-placement and A* routing (methods, six-axis weights, net/placement order), ground pour, 76-rule DRC/DFM, KiCad/EasyEDA/Gerber export, plus a graphical left-nav workbench with network topology, DRC heat map, policy radar and live route progress.",
+        "zh": "在 DSH 里真正画 PCB：网表导入、策略驱动的自动布局与 A* 布线（方法/六轴权重/网络与器件顺序）、铺铜、76 条 DRC/DFM 检查，并导出 KiCad / 嘉立创EDA / Gerber；左侧导航图形化工作台含网络拓扑、DRC 热力、策略雷达与实时布线进度。18 个 pcb_* 工具 + 内置 Python 引擎。"
       },
       "icon": "https://raw.githubusercontent.com/Fangshuming-star/PCB-Designer-for-DSH/main/assets/icon-180.png",
       "author": "Fangshuming-star",
@@ -44,6 +44,7 @@
           "kicad",
           "easyeda",
           "autorouter",
+          "route-policy",
           "drc"
         ],
         "labels": [],
@@ -51,12 +52,12 @@
       },
       "versions": [
         {
-          "version": "1.1.0",
-          "publishTimestamp": 1796479806,
+          "version": "1.4.0",
+          "publishTimestamp": 1796490880,
           "source": {
             "type": "git",
             "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
-            "commit": "abd17d4692a6a9af22aeb81e8854caedce0e1c9d"
+            "commit": "b9c4d512d7c0de22abacb4963e8e1ef29fce8198"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"

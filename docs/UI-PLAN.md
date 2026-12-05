@@ -1,10 +1,11 @@
 # PCB Forge 交互面板（UI 方案）
 
-> **状态（v1.1.0）**：v1 已实现——`client.js` 注册右侧栏 tab「PCB」，含板图三视图、指标、门控、
-> DRC 列表、规划图 SVG、AI 动作时间线、刷新/跑 DRC；Host 侧接口 `/pcb-forge/api/{state,render,run}`。
-> v2（编辑）与 v3（拖拽/对话联动）仍按下文计划待做。
+> **状态（v1.4.0）**：左侧导航「PCB Forge」整页已实现，含总览/网络拓扑/器件-网络关系/
+> DRC 热力/布线策略/AI 动作六个视图；策略编辑（方法勾选 + 六轴滑条 + 拖拽排序）保存到
+> `board.json.route.policy`；布线进度条与取消/续跑。图形化手法见 `docs/GRAPHICS.md`，
+> 策略规范见 `docs/ROUTE-POLICY.md`。
 >
-> 目标：在 DSH 右侧栏给 PCB 工程一个**实时面板**——看得到 AI 走到哪一步、画了什么、错在哪，
+> 目标：给 PCB 工程一个**实时工作台**——看得到 AI 走到哪一步、画了什么、错在哪，
 > 并且能在 AI 画的同时改它画错的地方。
 
 ## 一、形态
@@ -70,7 +71,7 @@
 - Host 路由：`curl http://127.0.0.1:55494/pcb-forge/api/state?project=...` 返回 JSON；
 - 客户端：`/dsh-client/<package>/client.js` 可加载、无 console 错误；
 - 面板：在 DSH 右侧栏打开 PCB tab，逐块核对（截图留档）；
-- 回归：`node tests/plugin.test.mjs`、`node scripts/check.mjs`、Python 103 项。
+- 回归：`node tests/plugin.test.mjs`、`node scripts/check.mjs`、Python 121 项。
 
 ## 八、边界
 

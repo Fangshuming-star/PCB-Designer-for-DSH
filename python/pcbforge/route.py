@@ -29,10 +29,13 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
+import re
+import time
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
-from . import geom
+from . import geom, policy as policy_mod, util
 from .geom import BBox, Capsule, Disk, Poly, Shape
 from .model import Board, Footprint, Track, Via
 from .rules import RuleSet
@@ -42,8 +45,8 @@ from .rules import RuleSet
 class RouteOptions:
     res: float = 0.1                 # 栅格分辨率 mm
     margin: float = 1.0              # 板边留白
-    via_cost: float = 9.0            # 换层代价（单位：格）
-    max_iter: int = 250_000         # 单个连接 A* 上限（超过判失败，交给 rip-up/降宽）
+    via_cost: float = 9.0            # 换层代价（单位：格）；策略里的 via_min 会再放大
+    max_iter: int = 60_000          # 单个连接 A* 上限（超过判失败，交给 rip-up/降宽）
     ripup: bool = True
     ripup_tries: int = 4
     angle45: bool = True
@@ -54,6 +57,15 @@ class RouteOptions:
     max_path_mm: float = 400.0
     via_layers: tuple[str, str] | None = None
     prefer_layers: dict[str, int] | None = None   # 网络名 → 起始层偏好
+    # ---- 策略 / 分段 / 可中断 ---------------------------------------------
+    policy: dict | None = None
+    time_budget: float = 0.0         # 秒；0=不设预算（CLI 直跑）
+    cancel_file: str | None = None   # 出现该文件即在网络边界/A* 检查点停下
+    progress_path: str | None = None # 进度 JSON（面板实时读）
+    max_nets: int = 0                # 单次最多布多少个网络（分段）
+    keep_progress: bool = True
+    progress_base: int = 0           # 分段续跑时已完成的网络数（面板显示总进度用）
+    progress_total: int = 0          # 整个任务的总网络数（0=本次 order 的长度）
 
 
 # --------------------------------------------------------------------------- #
@@ -194,8 +206,22 @@ class Router:
         self.board = board
         self.rules = rules
         self.opts = opts or RouteOptions()
+        self.policy = policy_mod.normalize(self.opts.policy)
+        self.flags = policy_mod.route_flags(self.policy)
+        # 策略开关落到布线器：ripup/neckdown/astar 是「允许/不允许」，不是提示
+        if not self.flags["ripup"]:
+            self.opts.ripup = False
         self.layers = board.layers
         bb = board.bbox()
+        w, h, src = board.outline_size()
+        if w <= 1e-6 or h <= 1e-6:
+            # board.json 的 outline 解析失败/退化：按器件范围兜底，绝不生成 0 宽栅格
+            fb = board.footprint_bbox()
+            if fb.w <= 1e-6 or fb.h <= 1e-6:
+                raise ValueError("板框 bbox 宽/高为 0，且没有器件可兜底；先检查 board.json.outline.points")
+            bb = fb
+            src = "footprints"
+        self.outline_source = src
         margin = self.opts.margin + self.board_edge_need()
         self.grid = Grid(BBox(bb.x0 - margin, bb.y0 - margin, bb.x1 + margin, bb.y1 + margin),
                          self.opts.res, self.layers)
@@ -234,6 +260,17 @@ class Router:
         self._cls_cache: dict[str, str] = {}
         self._pads_by_net: dict[str, list] = {}
         self._pad_shapes: dict[str, list] = {}
+        self._via_cost = float(self.flags["via_cost"])
+        self._step_scale = float(self.flags["step_scale"])
+        self._layer_cost = float(self.flags["layer_cost"])
+        # 分段/取消/进度
+        self._t0 = time.monotonic()
+        self._deadline = (self._t0 + self.opts.time_budget) if self.opts.time_budget and \
+            self.opts.time_budget > 0 else None
+        self._stop_reason: str | None = None
+        self._last_progress = 0.0
+        self._progress: dict = {}
+        self.priority: dict[str, dict] = {}
 
     # ---- 基础信息 ---------------------------------------------------------
     def _all_nets(self) -> list[str]:
@@ -273,6 +310,151 @@ class Router:
             vals = [nc.clearance for nc in self.rules.netclasses.values()] or [0.2]
             self._maxclr = max(vals + [self.rules.fab.min_clearance])
         return self._maxclr
+
+    # ---- 分段 / 取消 / 进度 ------------------------------------------------
+    def _should_stop(self) -> bool:
+        """在 A* 检查点和网络边界统一判断：时间预算到期或用户取消。"""
+        if self._stop_reason:
+            return True
+        if self._deadline is not None and time.monotonic() >= self._deadline:
+            self._stop_reason = "time_budget"
+            return True
+        if self.opts.cancel_file and os.path.exists(self.opts.cancel_file):
+            self._stop_reason = "cancelled"
+            return True
+        return False
+
+    def _elapsed(self) -> float:
+        return round(time.monotonic() - self._t0, 2)
+
+    def _write_progress(self, phase: str, net: str = "", done: int = 0, total: int = 0,
+                        remaining: Sequence[str] | None = None, extra: dict | None = None,
+                        force: bool = False) -> None:
+        """把进度原子写入 checks/route-progress.json；面板/CLI 都读这一份。"""
+        if not self.opts.progress_path:
+            return
+        now = time.monotonic()
+        if not force and phase == "routing" and now - self._last_progress < 0.8:
+            return
+        self._last_progress = now
+        elapsed = self._elapsed()
+        total_all = self.opts.progress_total or total
+        done_all = self.opts.progress_base + done
+        pct = round(100.0 * done_all / max(1, total_all), 1) if total_all else 0.0
+        eta = round(elapsed / done * (total_all - done_all), 1) if done > 0 and \
+            total_all > done_all else 0.0
+        data = {
+            "schema": "pcbforge/route-progress/1",
+            "running": phase in ("build", "routing", "repair"),
+            "phase": phase,
+            "net": net,
+            "done": done_all,
+            "total": total_all,
+            "done_run": done,
+            "total_run": total,
+            "percent": pct,
+            "remaining": list(remaining or [])[:500],
+            "elapsed_s": elapsed,
+            "eta_s": eta,
+            "stop_reason": self._stop_reason,
+            "partial": bool(self._stop_reason),
+            "resumable": bool(self._stop_reason),
+            "grid": {"nx": self.grid.nx, "ny": self.grid.ny, "res": self.grid.res},
+            "outline_source": self.outline_source,
+            "policy": self.policy,
+            "updated": util.now_iso(),
+        }
+        if extra:
+            data.update(extra)
+        try:
+            util.write_json(self.opts.progress_path, data)
+        except OSError:
+            pass
+        self._progress = data
+
+    def _finish_progress(self, phase: str, stats: dict) -> None:
+        if not self.opts.progress_path:
+            return
+        data = dict(self._progress or {})
+        data.update({
+            "running": False,
+            "phase": phase,
+            "percent": 100.0 if phase == "done" else data.get("percent", 0.0),
+            "partial": phase != "done",
+            "resumable": phase != "done",
+            "stop_reason": self._stop_reason,
+            "elapsed_s": self._elapsed(),
+            "eta_s": 0,
+            "result": {k: stats.get(k) for k in
+                       ("nets_total", "nets_routed", "nets_failed", "nets_deferred_to_pour",
+                        "tracks_added", "vias_added", "length_mm", "partial", "remaining")},
+            "updated": util.now_iso(),
+        })
+        try:
+            util.write_json(self.opts.progress_path, data)
+        except OSError:
+            pass
+
+    # ---- 策略辅助 ----------------------------------------------------------
+    @staticmethod
+    def _pair_key(net: str) -> str:
+        return re.sub(r"(?i)(?:_?(?:P|N|DP|DN|D\+|D-)|[+-])$", "", net)
+
+    def _group_diffpairs(self, order: list[str]) -> list[str]:
+        """启用 diffpair 时把成对网络放在相邻位置，避免一条被别的网络隔开。"""
+        if not self.flags["diffpair"]:
+            return order
+        groups: dict[str, list[str]] = {}
+        for n in order:
+            groups.setdefault(self._pair_key(n), []).append(n)
+        out: list[str] = []
+        for n in order:
+            if n in out:
+                continue
+            key = self._pair_key(n)
+            members = [x for x in groups.get(key, []) if x not in out]
+            if len(members) >= 2:
+                out.extend(members)
+            else:
+                out.append(n)
+        return out
+
+    # ---- 直接连接（astar 关闭时的快速策略） --------------------------------
+    def _cells_between(self, li: int, a: tuple[int, int], b: tuple[int, int]) -> list[tuple[int, int, int]]:
+        g = self.grid
+        n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+        if n == 0:
+            return [(li, a[0], a[1])]
+        out = []
+        for k in range(n + 1):
+            i = int(round(a[0] + (b[0] - a[0]) * k / n))
+            j = int(round(a[1] + (b[1] - a[1]) * k / n))
+            out.append((li, i, j))
+        return out
+
+    def _direct_path(self, net: str, starts: dict[int, set[int]],
+                     goals: dict[int, set[int]], cache: dict) -> list[tuple[int, int, int]] | None:
+        """不跑 A*，只试直线 + 一个折点。astar 关掉时的可解释退路。"""
+        g = self.grid
+        for li in sorted(set(starts) & set(goals)):
+            ss = sorted(starts[li])[:6]
+            gs = sorted(goals[li])[:6]
+            for s in ss:
+                for t in gs:
+                    a, b = g.ij(s), g.ij(t)
+                    if a == b:
+                        return [(li, a[0], a[1])]
+                    # 直线
+                    cells = self._cells_between(li, a, b)
+                    if all(self.passable(net, li, i, j, None, cache) for (_l, i, j) in cells):
+                        return cells
+                    # L 折线（先横后竖 / 先竖后横）
+                    for corner in ((b[0], a[1]), (a[0], b[1])):
+                        c1 = self._cells_between(li, a, corner)
+                        c2 = self._cells_between(li, corner, b)
+                        if all(self.passable(net, li, i, j, None, cache) for (_l, i, j) in c1 + c2):
+                            return c1 + c2[1:]
+        return None
 
     # ---- 建场 -------------------------------------------------------------
     def build(self) -> None:
@@ -334,15 +516,21 @@ class Router:
     def _mark_outside(self) -> None:
         g = self.grid
         outline = self.board.outline
-        if not outline:
+        if not outline or len(outline) < 3:
             return
         poly = Poly(tuple(outline))
+        pb = poly.bbox()
+        # 先按多边形 bbox 快速排除，再对 bbox 内的格子做精确包含判断；
+        # 既避免退化板框把整块板封死，也减少绝大多数射线法调用。
         for j in range(g.ny):
             y = g.bb.y0 + j * g.res
+            row_no = not (pb.y0 - 1e-9 <= y <= pb.y1 + 1e-9)
             for i in range(g.nx):
+                k = g.idx(i, j)
                 x = g.bb.x0 + i * g.res
-                if not poly.contains_point((x, y)):
-                    k = g.idx(i, j)
+                outside = row_no or not (pb.x0 - 1e-9 <= x <= pb.x1 + 1e-9) or \
+                    not poly.contains_point((x, y))
+                if outside:
                     for li in range(len(self.layers)):
                         self.blocked[li].add(k)
                     self.edge_field.d[k] = 0.0
@@ -625,6 +813,8 @@ class Router:
             it += 1
             if it > max_iter:
                 return None
+            if (it & 2047) == 0 and self._should_stop():
+                return None
             _f, cur, state = heapq.heappop(pq)
             if cur > dist.get(state, INF) + 1e-9:
                 continue
@@ -652,7 +842,7 @@ class Router:
                 if not self.passable(net, li, ni, nj, None, cache):
                     continue
                 nstate = li * g.N + nj * g.nx + ni
-                nd = cur + g.res * w
+                nd = cur + g.res * w * self._step_scale
                 if nd < dist.get(nstate, INF) - 1e-9:
                     dist[nstate] = nd
                     prev[nstate] = state
@@ -668,7 +858,7 @@ class Router:
                     if nli == li:
                         continue
                     nstate = nli * g.N + c
-                    nd = cur + self.opts.via_cost * g.res
+                    nd = cur + (self._via_cost + self._layer_cost) * g.res
                     if nd < dist.get(nstate, INF) - 1e-9:
                         dist[nstate] = nd
                         prev[nstate] = state
@@ -906,46 +1096,45 @@ class Router:
         return out
 
     def route_net(self, net: str) -> dict:
-        """布通一个网络；失败时自动降宽重试一次（neckdown）。"""
+        """布通一个网络；失败时可选降宽重试一次（neckdown）。
+
+        关键性能修复（v1.4.0）：降宽重试**不再整板重建距离场**。试布阶段的走线只
+        临时挂到 board 上供后续连接使用，成功后才 ``_register_*`` 落进障碍场；
+        失败则直接摘掉，场没被污染，也就无需 ``build()``。85 网络的真实工程里，
+        这一步把「每个失败网络 2 次全板重建」的 O(N) 开销去掉了。
+        """
+        if self._should_stop():
+            return {"net": net, "ok": False, "skipped": True, "stopped": True}
         pads = self.board.pads_of(net)
         if len(pads) < 2 and not any(t.net == net for t in self.board.tracks):
             return {"net": net, "ok": True, "skipped": True, "tracks": 0, "vias": 0}
-        added: list = []
-        res = self._route_net_once(net, added)
+        res = self._route_net_once(net)
         if res.get("ok"):
             return res
-        if net in self._width_ov:
+        if not self.flags["neckdown"] or net in self._width_ov:
             return res
-        for t in list(added):
-            if isinstance(t, Track) and t in self.board.tracks:
-                self.board.tracks.remove(t)
-            elif isinstance(t, Via) and t in self.board.vias:
-                self.board.vias.remove(t)
         fab = self.rules.fab
         # 降宽只降线宽；**间距仍按网络类**（出线区已单独用板厂最小间距放行）。
-        # 曾经把整网间距降到 fab.min 过，结果全程贴脸走线、DRC 一片红。
         self._width_ov[net] = max(fab.min_track, self.rules.width(net) * 0.5)
         self._necking = True
-        self.build()
-        added2: list = []
-        res2 = self._route_net_once(net, added2)
+        self._radius_cache.pop(net, None)
+        self._need.pop(net, None)
+        res2 = self._route_net_once(net)
         self._necking = False
         if res2.get("ok"):
-            self.neckdown_nets.add(net)
-            for t in added2:
-                if isinstance(t, Track):
+            for t in self.board.tracks:
+                if t.net == net and t.width <= self._width_ov[net] + 1e-9:
                     t.neckdown = True
+            self.neckdown_nets.add(net)
             res2["neckdown"] = True
             return res2
-        for t in list(added2):
-            if isinstance(t, Track) and t in self.board.tracks:
-                self.board.tracks.remove(t)
-            elif isinstance(t, Via) and t in self.board.vias:
-                self.board.vias.remove(t)
-        self.build()
+        # 降宽也失败：恢复原线宽，避免影响后续网络/D RC 口径
+        self._width_ov.pop(net, None)
+        self._radius_cache.pop(net, None)
+        self._need.pop(net, None)
         return res
 
-    def _route_net_once(self, net: str, added: list) -> dict:
+    def _route_net_once(self, net: str) -> dict:
         pads = self.board.pads_of(net)
         added_tracks: list[Track] = []
         added_vias: list[Via] = []
@@ -953,6 +1142,10 @@ class Router:
         attempts = 0
         max_attempts = 2 * max(1, len(pads))
         while attempts < max_attempts:
+            if self._should_stop():
+                self._drop_staged(added_tracks, added_vias)
+                return {"net": net, "ok": False, "reason": self._stop_reason or "stopped",
+                        "tracks": 0, "vias": 0, "stopped": True}
             attempts += 1
             clusters = self._clusters(net)
             if len(clusters) <= 1:
@@ -971,38 +1164,63 @@ class Router:
             esc_pads = (clusters[ci].get("pads") or []) + (clusters[cj].get("pads") or [])
             self._escape = self._escape_cells(esc_pads)
             cache = {}
-            path = self._astar(net, starts, goals, cache)
+            if self.flags["astar"]:
+                path = self._astar(net, starts, goals, cache)
+            else:
+                path = self._direct_path(net, starts, goals, cache)
             self._escape = set()
             if path is None:
-                for t in added_tracks:
-                    if t in self.board.tracks:
-                        self.board.tracks.remove(t)
-                for v in added_vias:
-                    if v in self.board.vias:
-                        self.board.vias.remove(v)
+                if self._stop_reason:
+                    self._drop_staged(added_tracks, added_vias)
+                    return {"net": net, "ok": False, "reason": self._stop_reason,
+                            "tracks": 0, "vias": 0, "stopped": True}
+                self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "no_path", "tracks": 0, "vias": 0}
             if len(path) <= 1:
                 break
             path = self._smooth(path, net)
             tr, vi = self._commit(net, path)
             if self.opts.hard_check and not all(self._track_legal(t) for t in tr):
-                # 这条连接一旦落铜就违规：整条回滚，交给 rip-up / 降宽重试
-                for t in added_tracks:
-                    if t in self.board.tracks:
-                        self.board.tracks.remove(t)
-                for v in added_vias:
-                    if v in self.board.vias:
-                        self.board.vias.remove(v)
+                self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "clearance", "tracks": 0, "vias": 0}
+            # 只挂到 board 上供下一次 _clusters 看见，不落进距离场/障碍索引
             for t in tr:
-                self._register_track(t)
-                added.append(t)
+                self.board.tracks.append(t)
+                added_tracks.append(t)
             for v in vi:
-                self._register_via(v)
-                added.append(v)
-            added_tracks += tr
-            added_vias += vi
-        return {"net": net, "ok": True, "tracks": len(added_tracks), "vias": len(added_vias)}
+                self.board.vias.append(v)
+                added_vias.append(v)
+        # 成功后统一登记（此刻才 stamp 场、插入空间索引）
+        final_tracks = list(added_tracks)
+        final_vias = list(added_vias)
+        self._drop_staged(added_tracks, added_vias)
+        for t in final_tracks:
+            if not self._register_track(t):
+                # 硬复核失败：摘掉已登记的，整网失败
+                for t2 in final_tracks:
+                    if t2 in self.board.tracks:
+                        self.board.tracks.remove(t2)
+                for v2 in final_vias:
+                    if v2 in self.board.vias:
+                        self.board.vias.remove(v2)
+                return {"net": net, "ok": False, "reason": "clearance", "tracks": 0, "vias": 0}
+        for v in final_vias:
+            self._register_via(v)
+        return {"net": net, "ok": True, "tracks": len(final_tracks), "vias": len(final_vias)}
+
+    def _drop_staged(self, tracks: list[Track], vias: list[Via]) -> None:
+        for t in tracks:
+            try:
+                self.board.tracks.remove(t)
+            except ValueError:
+                pass
+        for v in vias:
+            try:
+                self.board.vias.remove(v)
+            except ValueError:
+                pass
+        tracks.clear()
+        vias.clear()
 
     def _cluster_distance(self, a: dict, b: dict) -> float:
         best = INF
@@ -1075,49 +1293,99 @@ class Router:
 
     # ---- 全部 -------------------------------------------------------------
     def route_all(self) -> dict:
-        import time
-        t0 = time.time()
-        self.build()
-        tracks_before, vias_before = len(self.board.tracks), len(self.board.vias)
-        nets = self._all_nets()
+        import time as _time
+        t0 = _time.monotonic()
+        nets_all = self._all_nets()
+        # 先算策略队列（面板/报告要能看到每个网络为什么排在这里）
+        try:
+            scored = policy_mod.score_nets(self.board, self.rules, self.policy)
+            self.priority = {r["net"]: r for r in scored["queue"]}
+        except Exception:  # noqa: BLE001
+            scored = {"queue": [], "summary": {}}
+            self.priority = {}
+        order = [r["net"] for r in scored.get("queue", []) if r["net"] in set(nets_all)]
+        # 兜底：策略模块算不出的网络仍要参与布线（不让排序 bug 静默丢网络）
+        for n in nets_all:
+            if n not in order:
+                order.append(n)
+        order = self._group_diffpairs(order)
         if self.opts.only_nets:
             only = set(self.opts.only_nets)
-            nets = [n for n in nets if n in only]
-        order = self.rules.routing_order(nets)
+            order = [n for n in order if n in only]
+        total_run = len(order)
+        total_all = self.opts.progress_total or (self.opts.progress_base + total_run)
+        self._write_progress("build", done=0, total=total_run,
+                             remaining=order, force=True,
+                             extra={"total": total_all, "done": self.opts.progress_base})
+        self.build()
+        tracks_before, vias_before = len(self.board.tracks), len(self.board.vias)
         if self.opts.gnd_by_pour:
-            import re as _re
-            is_gnd = lambda n: bool(_re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
-            order = [n for n in order if not is_gnd(n)] + [n for n in order if is_gnd(n)]
+            is_gnd = lambda n: bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
+            # GND 交给铺铜 + 缝合孔：把整张 GND 网拆成几十个连接是纯浪费，
+            # 而且会占满 A* 预算。只有用户显式 --nets GND 时才真的走线。
+            explicit_gnd = bool(self.opts.only_nets) and any(is_gnd(n) for n in self.opts.only_nets)
+            if not explicit_gnd:
+                order = [n for n in order if not is_gnd(n)]
+                total_run = len(order)
+                total_all = self.opts.progress_total or (self.opts.progress_base + total_run)
         results = []
         queue = list(order)
         tried: dict[str, int] = {}
+        done = 0
         while queue:
+            if self._should_stop():
+                break
+            if self.opts.max_nets and done >= self.opts.max_nets:
+                self._stop_reason = "chunk_limit"
+                break
             net = queue.pop(0)
+            self._write_progress("routing", net=net, done=done, total=total_run,
+                                 remaining=queue + [net], force=True)
             res = self.route_net(net)
             tried[net] = tried.get(net, 0) + 1
+            if res.get("stopped"):
+                # 把当前网络放回队首，下次 --resume 从这里继续
+                queue.insert(0, net)
+                break
             if not res.get("ok") and self.opts.ripup and tried[net] <= self.opts.ripup_tries:
                 ripped = self._rip_for(net)
                 if ripped:
+                    # 拆线后必须重建距离场/障碍索引：否则被拆走的铜仍留在场里，
+                    # 后续 A* 会被「鬼铜」挡住，表现为怎么拆都布不通（1.1.x 已知问题）。
+                    self.build()
                     for rn in ripped:
                         if rn not in queue and tried.get(rn, 0) < self.opts.ripup_tries:
                             queue.append(rn)
                     queue.insert(0, net)
                     results = [r for r in results if r["net"] != net]
+                    self._write_progress("routing", net=net, done=done, total=total_run,
+                                         remaining=queue, force=True)
                     continue
             results.append(res)
+            done += 1
+            self._write_progress("routing", net=net, done=done, total=total_run,
+                                 remaining=queue, force=True)
         final: dict[str, dict] = {}
         for r in results:
             final[r["net"]] = r
-        import re as _re
-        is_gnd = lambda n: bool(_re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
-        failed = sorted([n for n in nets if not final.get(n, {}).get("ok") and
+        is_gnd = lambda n: bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", n))
+        scope = [n for n in nets_all if not self.opts.only_nets or n in set(self.opts.only_nets)]
+        failed = sorted([n for n in scope if not final.get(n, {}).get("ok") and
                          not (self.opts.gnd_by_pour and is_gnd(n))])
-        deferred = sorted([n for n in nets if not final.get(n, {}).get("ok") and
+        deferred = sorted([n for n in scope if not final.get(n, {}).get("ok") and
                            self.opts.gnd_by_pour and is_gnd(n)])
-        routed = sorted([n for n in nets if final.get(n, {}).get("ok")])
-        return {
-            "ok": not failed,
-            "nets_total": len(nets),
+        routed = sorted([n for n in scope if final.get(n, {}).get("ok")])
+        routed_set = {r["net"] for r in results if r.get("ok")}
+        remaining = [n for n in order if n not in routed_set]
+        partial = bool(self._stop_reason) and bool(remaining)
+        stats = {
+            "ok": (not failed) and (not partial),
+            "partial": partial,
+            "resumable": partial,
+            "stopped_reason": self._stop_reason,
+            "remaining": remaining,
+            "nets_total": len(nets_all),
+            "nets_total_run": total_run,
             "nets_routed": len(routed),
             "nets_failed": failed,
             "nets_deferred_to_pour": deferred,
@@ -1125,10 +1393,19 @@ class Router:
             "tracks_added": len(self.board.tracks) - tracks_before,
             "vias_added": len(self.board.vias) - vias_before,
             "length_mm": round(self.board.track_length(), 2),
-            "seconds": round(time.time() - t0, 2),
+            "seconds": round(_time.monotonic() - t0, 2),
             "grid": {"nx": self.grid.nx, "ny": self.grid.ny, "res": self.grid.res,
-                     "layers": self.layers},
+                     "layers": self.layers, "outline_source": self.outline_source},
+            "policy": self.policy,
+            "policy_summary": scored.get("summary", {}),
+            "order": order[:120],
+            "priority_top": [{k: r.get(k) for k in
+                               ("rank", "net", "category", "priority", "class", "features")}
+                              for r in scored.get("queue", [])[:20]],
+            "methods": self.flags,
         }
+        self._finish_progress("paused" if partial else "done", stats)
+        return stats
 
     def _rip_for(self, net: str) -> list[str]:
         """拆掉挡路的异网走线。
@@ -1227,3 +1504,22 @@ def route_board(board: Board, rules: RuleSet, opts: RouteOptions | None = None) 
     for t in board.tracks:
         t.points = geom.simplify_collinear(t.points)
     return stats
+
+
+def suggest_res(board: Board) -> float:
+    """按板面积和网络数选栅格：小板 0.1，大板/多网络自动放粗，避免 900 s 超时。
+
+    0.1 mm 栅格在 122×80 板上是 1.05 M 格/层，纯 Python A* 每连接要几秒；
+    0.2 mm 格是 260 k 格/层，速度约 4 倍。细间距出线由「焊盘格恒可走 + 出线区
+    按板厂最小间距」兜底，不依赖极小栅格。
+    """
+    bb = board.bbox()
+    area = max(0.0, bb.w * bb.h)
+    nets = len([n for n in board.net_names() if n])
+    if area <= 2000 and nets <= 30:
+        return 0.1
+    if area <= 6000 and nets <= 50:
+        return 0.15
+    if area <= 12000:
+        return 0.2
+    return 0.25

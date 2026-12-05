@@ -156,7 +156,12 @@ def cluster_footprints(board: Board, weights: dict[str, float]) -> dict[str, int
 # 区域分配
 # --------------------------------------------------------------------------- #
 def _outline_bbox(board: Board, margin: float) -> BBox:
+    w, h, src = board.outline_size()
     b = board.bbox()
+    if w <= 1e-6 or h <= 1e-6:
+        b = board.footprint_bbox()
+        if b.w <= 1e-6 or b.h <= 1e-6:
+            raise ValueError("板框 bbox 宽/高为 0，且没有器件可兜底；先检查 board.json.outline.points")
     return BBox(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin)
 
 
@@ -639,8 +644,14 @@ def _snap_connectors(board: Board, occ: _Occupancy, anchors: dict[str, tuple[flo
 
 
 def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | None = None,
-               outline: list[tuple[float, float]] | None = None) -> dict:
-    """对 board 上未锁定的器件做自动布局，原地修改并返回证据字典。"""
+               outline: list[tuple[float, float]] | None = None,
+               policy: dict | None = None) -> dict:
+    """对 board 上未锁定的器件做自动布局，原地修改并返回证据字典。
+
+    ``policy`` 来自 ``board.json.route.policy.order.place``（电源→高速→模拟→数字→IO）；
+    它决定**货架摆放的先后**，也就是先放谁、谁占据靠近板边的第一排。
+    """
+    from . import policy as policy_mod
     opts = opts or PlaceOptions()
     if outline:
         board.outline = list(outline)
@@ -648,6 +659,9 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         raise ValueError("自动布局需要先有板框（board.outline）")
     if not board.footprints:
         return {"ok": False, "msg": "板上没有器件", "hpwl_before": 0.0, "hpwl_after": 0.0}
+    active_policy = policy_mod.normalize(policy)
+    placement = policy_mod.placement_order(board, rules or RuleSet.default(), active_policy)
+    place_rank = {ref: i for i, ref in enumerate(placement["order"])}
 
     margin = opts.margin
     bb = _outline_bbox(board, margin)
@@ -688,8 +702,16 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
     anchors: dict[str, tuple[float, float]] = {}
     for c in ordered:
         refs = [r for r in clusters if clusters[r] == c and not board.fp(r).locked]
-        targets = _shelf_pack(board, refs, region_of[c], opts.gap,
-                              order=_bfs_order(board, refs, weights))
+        bfs = _bfs_order(board, refs, weights)
+        bfs_rank = {r: i for i, r in enumerate(bfs)}
+        # 策略顺序优先（电源→高速→模拟→数字→IO），同类别内保持连通性 BFS 顺序。
+        # 连接器例外：结构件必须先占住板边，否则后放的小器件会把贴边位置挤掉，
+        # 这是手册第 16 章「连接器/结构件先定」的硬约束，优先于策略里的 IO 车道。
+        refs_sorted = sorted(refs, key=lambda r: (0 if _is_connector(board.fp(r)) else 1,
+                                                  place_rank.get(r, 10 ** 6),
+                                                  bfs_rank.get(r, 10 ** 6)))
+        targets = _shelf_pack(board, refs_sorted, region_of[c], opts.gap,
+                              order=refs_sorted)
         for r, (tx, ty) in targets.items():
             f = board.fp(r); assert f
             x, y = _legalize(board, occ, r, (tx, ty))
@@ -764,6 +786,9 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         "decoupled": decoupled,
         "snapped": snapped,
         "unplaced": unplaced,
+        "policy": active_policy,
+        "placement_order": placement["order"],
+        "placement_categories": placement["by_category"],
         "clusters": {str(c): sorted([r for r, cc in clusters.items() if cc == c])
                      for c in sorted(set(clusters.values()))},
         "regions": {str(c): [round(region_of[c].x0, 2), round(region_of[c].y0, 2),

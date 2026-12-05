@@ -75,9 +75,20 @@ def _shape_path(shape, scale: float, bb, color: str, opacity: float = 1.0) -> st
     return ""
 
 
+def _board_bb(board: Board, margin: float) -> geom.BBox:
+    """渲染用 bbox：板框退化时按器件范围兜底，避免 scale 变成 1e6 的怪图。"""
+    w, h, _src = board.outline_size()
+    bb = board.bbox()
+    if w <= 1e-6 or h <= 1e-6:
+        bb = board.footprint_bbox()
+    if bb.w <= 1e-6 or bb.h <= 1e-6:
+        bb = geom.BBox(0, 0, 50, 35)
+    return bb.inflate(margin)
+
+
 def render_svg(board: Board, opts: RenderOptions | None = None) -> str:
     opts = opts or RenderOptions()
-    bb = board.bbox().inflate(opts.margin_mm)
+    bb = _board_bb(board, opts.margin_mm)
     scale = opts.width_px / max(1e-6, bb.w)
     h = bb.h * scale
     layers = opts.layers or board.layers + ["F.SilkS", "B.SilkS", "Edge.Cuts"]
@@ -188,7 +199,7 @@ def render_png(board: Board, path: str, opts: RenderOptions | None = None) -> di
         from PIL import Image, ImageDraw
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"缺少 Pillow：{e}"}
-    bb = board.bbox().inflate(opts.margin_mm)
+    bb = _board_bb(board, opts.margin_mm)
     scale = opts.width_px / max(1e-6, bb.w)
     w = int(opts.width_px)
     h = max(16, int(bb.h * scale))

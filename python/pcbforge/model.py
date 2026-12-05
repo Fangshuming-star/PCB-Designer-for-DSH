@@ -69,6 +69,47 @@ def round4(v: float) -> float:
     return round(float(v) + 0.0, 4)
 
 
+def parse_outline(raw: Any) -> tuple[list[tuple[float, float]], float]:
+    """宽容解析 board.json 的板框（v1.3 及更早版本出现过 bbox 宽=0 的真实事故）。
+
+    接受的形态：
+    * ``{"points": [[x, y], ...], "corners_radius": 1.0}``（当前格式）
+    * ``{"points": [{"x": ..., "y": ...}, ...]}``
+    * 裸点列表 ``[[x, y], ...]``（早期手工/脚本生成的 board.json）
+    * 字符串数字（``"122.0"``），YAML/CSV 转换时常见
+
+    任何单点解析失败都**跳过该点**而不是整块板报错；至少保留能解析的点，
+    由调用方在 3 点以下时走 DRC 的 ``outline_missing`` 判据。这样即使板框数据
+    有局部损坏，面板/渲染也不会退化成 0×0 或直接崩溃。
+    """
+    if isinstance(raw, dict):
+        pts = raw.get("points")
+        if pts is None:
+            pts = raw.get("vertices")
+        try:
+            radius = float(raw.get("corners_radius") or 0.0)
+        except (TypeError, ValueError):
+            radius = 0.0
+    else:
+        pts = raw
+        radius = 0.0
+    out: list[tuple[float, float]] = []
+    for p in pts or []:
+        try:
+            if isinstance(p, dict):
+                x, y = p.get("x"), p.get("y")
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                x, y = p[0], p[1]
+            else:
+                continue
+            x, y = float(x), float(y)
+            if math.isfinite(x) and math.isfinite(y):
+                out.append((x, y))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out, radius
+
+
 # --------------------------------------------------------------------------- #
 # 焊盘
 # --------------------------------------------------------------------------- #
@@ -597,6 +638,7 @@ class Board:
     holes: list[Hole] = field(default_factory=list)
     nets: dict[str, int] = field(default_factory=dict)       # name -> pin count
     rules: dict[str, Any] = field(default_factory=dict)
+    route: dict[str, Any] = field(default_factory=dict)      # route.policy / 上次布线统计
     meta: dict[str, Any] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
@@ -612,6 +654,32 @@ class Board:
         if self.outline:
             return BBox.from_points(self.outline)
         return BBox(0, 0, 0, 0)
+
+    def footprint_bbox(self) -> BBox:
+        """所有器件 courtyard 的并集；板框缺失/退化时的几何兜底。"""
+        boxes = [f.courtyard_bbox() for f in self.footprints]
+        if not boxes:
+            return BBox(0, 0, 0, 0)
+        out = boxes[0]
+        for b in boxes[1:]:
+            out = out.union(b)
+        return out
+
+    def outline_size(self) -> tuple[float, float, str]:
+        """返回 (宽, 高, 来源)。永远不会因为 outline 解析失败而返回 ``(0, h)``。
+
+        兜底顺序：板框 bbox → 器件 courtyard 并集 → 空板的 spec 尺寸（由调用方补）。
+        这是对真实事故 ``sc2027-threadneedle`` 板框宽算成 0 的引擎侧修复：
+        调用方拿到 ``source='footprints'`` 时应在 UI 里明确标注「按器件范围估算」，
+        而不是把 0 当成板的真实宽度。
+        """
+        bb = self.bbox()
+        if bb.w > 1e-6 and bb.h > 1e-6:
+            return bb.w, bb.h, "outline"
+        fb = self.footprint_bbox()
+        if fb.w > 1e-6 and fb.h > 1e-6:
+            return fb.w, fb.h, "footprints"
+        return 0.0, 0.0, "none"
 
     def fp(self, ref: str) -> Footprint | None:
         for f in self.footprints:
@@ -663,6 +731,7 @@ class Board:
             "holes": [h.to_dict() for h in self.holes],
             "nets": {k: int(v) for k, v in sorted(self.nets.items())},
             "rules": self.rules,
+            **({"route": self.route} if self.route else {}),
             "meta": self.meta,
         }
         if self.problems:
@@ -678,11 +747,12 @@ class Board:
 
     @staticmethod
     def from_dict(d: dict, lib=None) -> "Board":
+        outline, corners_radius = parse_outline(d.get("outline"))
         b = Board(
             name=d.get("name", "board"),
             stackup=Stackup.from_dict(d.get("stackup") or Stackup.simple().to_dict()),
-            outline=[(float(p[0]), float(p[1])) for p in (d.get("outline") or {}).get("points") or []],
-            corners_radius=float((d.get("outline") or {}).get("corners_radius", 0.0)),
+            outline=outline,
+            corners_radius=corners_radius,
             footprints=[Footprint.from_dict(x) for x in d.get("footprints") or []],
             tracks=[Track.from_dict(x) for x in d.get("tracks") or []],
             vias=[Via.from_dict(x) for x in d.get("vias") or []],
@@ -691,6 +761,7 @@ class Board:
             holes=[Hole.from_dict(x) for x in d.get("holes") or []],
             nets={str(k): int(v) for k, v in (d.get("nets") or {}).items()},
             rules=dict(d.get("rules") or {}),
+            route=dict(d.get("route") or {}),
             meta=dict(d.get("meta") or {}),
             problems=list(d.get("problems") or []),
         )

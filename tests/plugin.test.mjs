@@ -16,15 +16,18 @@ function fakeCtx() {
   const tools = []
   const skills = []
   const effects = []
+  const routes = []
   return {
     tools: { register: (def) => { tools.push(def); return () => {} } },
     skills: { register: (def) => { skills.push(def); return () => {} } },
     effect: (fn) => { effects.push(fn) },
     logger: { info() {}, warn() {} },
     sessions: { get: () => ({ header: { cwd: ROOT } }) },
+    connection: { fetch: { register: (def) => { routes.push(def); return () => {} } } },
     _tools: tools,
     _skills: skills,
     _effects: effects,
+    _routes: routes,
   }
 }
 
@@ -51,6 +54,36 @@ test('apply 注册 16+ 个 pcb_* 工具且参数完整', () => {
   for (const need of ['pcb_status', 'pcb_place', 'pcb_route', 'pcb_drc', 'pcb_export', 'pcb_gate']) {
     assert.ok(names.has(need), `缺 ${need}`)
   }
+})
+
+test('pcb_route 暴露策略/分段参数', () => {
+  const ctx = fakeCtx()
+  mod.apply(ctx)
+  const routeTool = ctx._tools.find((t) => t.name === 'pcb_route')
+  assert.ok(routeTool)
+  const props = routeTool.parameters.properties
+  for (const key of ['policy', 'time_budget', 'resume', 'nets', 'no_repair']) {
+    assert.ok(props[key], `pcb_route 缺参数 ${key}`)
+  }
+  assert.match(routeTool.description, /policy|策略/)
+})
+
+test('面板路由：state/render/run/progress/policy/cancel', () => {
+  const ctx = fakeCtx()
+  mod.apply(ctx)
+  const paths = new Set(ctx._routes.map((r) => r.path))
+  for (const p of [
+    '/api/pcb-forge/state',
+    '/api/pcb-forge/render',
+    '/api/pcb-forge/run',
+    '/api/pcb-forge/progress',
+    '/api/pcb-forge/policy',
+    '/api/pcb-forge/cancel',
+  ]) {
+    assert.ok(paths.has(p), `缺路由 ${p}`)
+  }
+  const policy = ctx._routes.filter((r) => r.path === '/api/pcb-forge/policy')
+  assert.deepEqual(policy.map((r) => r.methods[0]).sort(), ['GET', 'POST'])
 })
 
 test('技能注册带 frontmatter 与资源目录', () => {

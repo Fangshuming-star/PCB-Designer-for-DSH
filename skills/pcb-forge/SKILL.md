@@ -1,6 +1,6 @@
 ---
 name: pcb-forge
-description: 在嘉立创EDA专业版（EasyEDA Pro）生态里从需求走到可投产 Gerber 的 PCB 自动绘制智能体：需求分块 → 选型契约 → 数据手册 → 原理图/网表 → 封装核对 → 自动布局 → 自动布线（A*+rip-up+细间距降宽）→ GND 铺铜/缝合孔 → DRC/DFM → 三评审 → 冻结出图（KiCad / EasyEDA / Gerber / BOM+CPL）。用户要画 PCB、把原理图变成板、做布局布线、查 DRC/DFM、出 Gerber、或要求「按规则手册严格检查」时用。含 P0–P9 门控、journal/checkpoint/freeze、内置手册检索与章号引用、17 个 pcb_* 工具与 12 个角色提示词。
+description: 在嘉立创EDA专业版（EasyEDA Pro）生态里从需求走到可投产 Gerber 的 PCB 自动绘制智能体：需求分块 → 选型契约 → 数据手册 → 原理图/网表 → 封装核对 → 自动布局 → 自动布线（A*+rip-up+细间距降宽）→ GND 铺铜/缝合孔 → DRC/DFM → 三评审 → 冻结出图（KiCad / EasyEDA / Gerber / BOM+CPL）。用户要画 PCB、把原理图变成板、做布局布线、查 DRC/DFM、出 Gerber、或要求「按规则手册严格检查」时用。含 P0–P9 门控、journal/checkpoint/freeze、内置手册检索与章号引用、18 个 pcb_* 工具、12 个角色提示词与图形化工作台。
 whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM；或在嘉立创EDA 上把原理图变成板；或要求按《PCB Layout 设计规则手册》逐条检查、要三评审证据、要可复现的冻结包。不用于纯 KiCad 原生工程（那走 kicad 技能）；不用于只画原理图（本技能以 PCB 为主，原理图只作为输入）。
 ---
 
@@ -11,7 +11,7 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 
 ## 0. 在 DSH 里怎么用（插件版）
 
-本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 17 个 `pcb_*` 工具，直接调用即可，
+本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 18 个 `pcb_*` 工具，直接调用即可，
 **不需要**你在终端里敲 `python -m pcbforge`：
 
 | 工具 | 作用 |

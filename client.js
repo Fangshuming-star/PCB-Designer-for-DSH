@@ -1,56 +1,98 @@
 /**
- * dsh-pcb-forge 客户端面板（右侧栏 tab「PCB」）
+ * dsh-pcb-forge 客户端面板（左侧导航「PCB Forge」整页）
  *
- * 只做 PCB 相关的事：
- *  - 看板子（顶面/底面/合成渲染图）
- *  - 看指标（器件/网络/走线/过孔/DRC）
- *  - 看门控（P0–P9 色块）与规划图（Host 生成的 SVG）
- *  - 看 AI 最近动作（.pcbforge/actions.jsonl）
- *  - 一键重跑 DRC
+ * v1.4.0：从「文字列表」改为「图形化工作台」。
+ *  - 门控图 / 网络拓扑 / 器件-网络关系矩阵 / DRC 热力 / 策略雷达 / 优先级条形图
+ *    全部由 Host 侧 Python 自绘 SVG（离线，不引 Mermaid/D2/图表库）；
+ *  - 布线策略：方法勾选 + 六轴滑条 + 拖拽排序；POST 保存到 board.json.route.policy，
+ *    下一次 pcb_route 生效；
+ *  - 布线进度：读 checks/route-progress.json，显示 done/total、当前网络、ETA，可取消；
+ *  - 没有 renders 时显示「先跑 pcb_render」空态，不再把 404 当图片渲染成破图。
  *
- * 数据全部走 Host 插件注册的同源路由；不联网、不引第三方库。
+ * 数据全部走 Host 插件注册的同源路由；不联网。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-pcb-forge',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useState } = React
+    const { useCallback, useEffect, useMemo, useState } = React
 
     const C = {
-      pass: '#1f7a4d',
-      fail: '#a4262c',
-      blocked: '#8a5a00',
-      stale: '#6b5b00',
-      pending: '#8a8a8a',
+      pass: '#2f9e63',
+      fail: '#d84a4a',
+      blocked: '#c98a1a',
+      stale: '#a08820',
+      pending: '#666',
+      run: '#3d8fd1',
+      ink: '#e8e8e8',
+      dim: '#9a9a9a',
     }
     const S = {
-      root: { display: 'flex', flexDirection: 'column', gap: 10, padding: 10, height: '100%', overflow: 'auto', fontSize: 12 },
-      hdr: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
-      title: { fontWeight: 600, fontSize: 14 },
-      sub: { opacity: 0.65, fontSize: 11, marginTop: 2 },
-      btn: { border: '1px solid #3a3a3a', background: 'transparent', color: 'inherit', borderRadius: 6, padding: '3px 8px', cursor: 'pointer', fontSize: 11 },
-      btnPri: { border: '1px solid #1f7a4d', background: '#1f7a4d22', color: 'inherit', borderRadius: 6, padding: '3px 8px', cursor: 'pointer', fontSize: 11 },
-      row: { display: 'flex', gap: 6, flexWrap: 'wrap' },
-      tab: { border: '1px solid #3a3a3a', background: 'transparent', color: 'inherit', borderRadius: 999, padding: '2px 10px', cursor: 'pointer', fontSize: 11 },
-      tabOn: { border: '1px solid #4a8', background: '#4a8a3a22', color: 'inherit', borderRadius: 999, padding: '2px 10px', cursor: 'pointer', fontSize: 11 },
-      img: { width: '100%', borderRadius: 8, border: '1px solid #333', background: '#0b1a14' },
-      sec: { border: '1px solid #333', borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 },
-      secT: { fontWeight: 600, fontSize: 12, opacity: 0.9 },
-      chip: { display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #3a3a3a', borderRadius: 999, padding: '2px 8px', fontSize: 11 },
-      card: { display: 'flex', gap: 8, flexWrap: 'wrap' },
-      metric: { border: '1px solid #333', borderRadius: 8, padding: '6px 10px', minWidth: 64 },
+      root: { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, height: '100%', overflow: 'auto', fontSize: 12, color: C.ink },
+      hdr: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
+      title: { fontWeight: 700, fontSize: 16, letterSpacing: 0.2 },
+      sub: { opacity: 0.7, fontSize: 11, marginTop: 2 },
+      btn: { border: '1px solid #3a3a3a', background: '#1a1a1a', color: 'inherit', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11 },
+      btnPri: { border: '1px solid #2f7d55', background: '#1f7a4d22', color: 'inherit', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11, fontWeight: 600 },
+      btnDanger: { border: '1px solid #7d2f2f', background: '#a4262c22', color: '#e8b0b0', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11 },
+      row: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' },
+      tab: { border: '1px solid #3a3a3a', background: 'transparent', color: 'inherit', borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11 },
+      tabOn: { border: '1px solid #4a8', background: '#4a8a3a22', color: 'inherit', borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11, fontWeight: 600 },
+      sec: { border: '1px solid #303030', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8, background: '#151515' },
+      secT: { fontWeight: 700, fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+      muted: { opacity: 0.62 },
+      mono: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 10.5, opacity: 0.72 },
+      img: { width: '100%', borderRadius: 8, border: '1px solid #333', background: '#0b1a14', display: 'block' },
+      empty: { border: '1px dashed #3d3d3d', borderRadius: 10, padding: '22px 14px', textAlign: 'center', color: C.dim, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' },
+      card: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(76px,1fr))', gap: 8 },
+      metric: { border: '1px solid #303030', borderRadius: 8, padding: '7px 9px', background: '#191919' },
       metT: { fontSize: 10, opacity: 0.6 },
-      metV: { fontSize: 16, fontWeight: 600 },
+      metV: { fontSize: 17, fontWeight: 700, marginTop: 1 },
+      grid10: { display: 'grid', gridTemplateColumns: 'repeat(10,1fr)', gap: 4, minWidth: 420 },
+      gate: { borderRadius: 6, padding: '5px 4px', textAlign: 'center', border: '1px solid', fontSize: 10, cursor: 'help' },
+      svgBox: { background: '#fff', borderRadius: 8, overflow: 'hidden', minHeight: 40 },
       item: { borderLeft: '3px solid #444', paddingLeft: 8, marginBottom: 6, lineHeight: 1.45 },
-      muted: { opacity: 0.6 },
-      err: { color: '#d88', whiteSpace: 'pre-wrap' },
-      svgWrap: { overflow: 'auto' },
-      mono: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 10.5, opacity: 0.75 },
+      err: { color: '#e6a0a0', whiteSpace: 'pre-wrap' },
+      chip: { display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid #3a3a3a', borderRadius: 999, padding: '2px 8px', fontSize: 10.5 },
+      slider: { width: '100%', accentColor: '#3d8fd1' },
+      dragRow: { display: 'flex', alignItems: 'center', gap: 6, border: '1px solid #333', background: '#1b1b1b', borderRadius: 6, padding: '4px 7px', marginBottom: 4, cursor: 'grab', fontSize: 11 },
+      lane: { border: '1px solid #303030', borderRadius: 8, padding: 8, background: '#121212' },
+      bar: { height: 8, background: '#262626', borderRadius: 999, overflow: 'hidden' },
+      barFill: { height: '100%', background: 'linear-gradient(90deg,#3d8fd1,#39b37a)' },
+      table: { width: '100%', borderCollapse: 'collapse', fontSize: 10.5 },
+      th: { textAlign: 'left', opacity: 0.6, fontWeight: 500, padding: '3px 5px', borderBottom: '1px solid #333' },
+      td: { padding: '3px 5px', borderBottom: '1px solid #242424' },
     }
 
-    async function getJson(url) {
-      const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } })
+    const DEFAULT_POLICY = {
+      methods: ['astar', 'ripup', 'neckdown', 'via_min'],
+      weights: { via: 4, length: 3, layer: 2, congestion: 2, cross_talk: 1, thermal: 1 },
+      order: {
+        place: ['power', 'high_speed', 'analog', 'digital', 'io'],
+        nets: ['diffpair', 'clock', 'power', 'high_current', 'analog', 'gpio'],
+      },
+    }
+    const METHODS = [
+      ['astar', 'A* 波前', '核心寻路；关闭后只用直线/L 折线'],
+      ['ripup', '拆线重布', '失败时拆挡路异网再试'],
+      ['neckdown', '细间距降宽', '失败后降线宽重试（间距仍按网络类）'],
+      ['diffpair', '差分对', '成对网络相邻排队，减少被隔开'],
+      ['length_first', '长度优先', '同车道长线提前，长度项加权'],
+      ['via_min', '少过孔', '提高换层代价，优先单层走通'],
+    ]
+    const WEIGHTS = [
+      ['via', '过孔'], ['length', '长度'], ['layer', '换层'],
+      ['congestion', '拥挤'], ['cross_talk', '串扰'], ['thermal', '热'],
+    ]
+    const CAT_LABEL = {
+      diffpair: '差分对', clock: '时钟/高速', power: '电源', high_current: '大电流',
+      analog: '模拟', gpio: 'GPIO', high_speed: '高速', digital: '数字', io: 'IO',
+    }
+    const PLACE_LABEL = { power: '电源/功率', high_speed: '高速', analog: '模拟', digital: '数字', io: 'IO/连接器' }
+
+    async function getJson(url, opts) {
+      const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' }, ...(opts || {}) })
       const text = await r.text()
       let data
       try {
@@ -58,19 +100,25 @@ window.__ModuleLoader__.load({
       } catch {
         throw new Error(`${url} 返回非 JSON（HTTP ${r.status}）`)
       }
-      if (!r.ok || data.ok === false) throw new Error(data?.error?.message || data?.error || `HTTP ${r.status}`)
+      if (!r.ok || data.ok === false) {
+        const msg = data?.error?.message || data?.error || `HTTP ${r.status}`
+        const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg))
+        err.data = data
+        throw err
+      }
       return data
     }
 
     function usePanel() {
       const [state, setState] = useState(null)
       const [err, setErr] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const [view, setView] = useState('composite')
+      const [busy, setBusy] = useState('')
       const [tick, setTick] = useState(0)
+      const [view, setView] = useState('composite')
       const load = useCallback(async () => {
         try {
-          setState(await getJson('/api/pcb-forge/state'))
+          const next = await getJson('/api/pcb-forge/state')
+          setState(next)
           setErr(null)
         } catch (e) {
           setErr(String(e && e.message ? e.message : e))
@@ -78,186 +126,411 @@ window.__ModuleLoader__.load({
       }, [])
       useEffect(() => {
         void load()
-        const t = setInterval(() => void load(), 8000)
+        const t = setInterval(() => void load(), 6000)
         return () => clearInterval(t)
       }, [load])
-      const run = useCallback(async (task, project) => {
-        setBusy(true)
+      const run = useCallback(async (task, extra) => {
+        setBusy(task)
         try {
-          await fetch('/api/pcb-forge/run', {
+          const data = await getJson('/api/pcb-forge/run', {
             method: 'POST',
-            credentials: 'include',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ task, project }),
+            body: JSON.stringify({ task, project: state?.root, ...(extra || {}) }),
           })
-        } finally {
-          setBusy(false)
           setTick((n) => n + 1)
           void load()
+          return data
+        } catch (e) {
+          setErr(String(e && e.message ? e.message : e))
+          return null
+        } finally {
+          setBusy('')
+          void load()
         }
-      }, [load])
-      return { state, err, busy, view, setView, load, run, tick }
+      }, [load, state?.root])
+      const cancel = useCallback(async () => {
+        try {
+          await getJson('/api/pcb-forge/cancel', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ project: state?.root }),
+          })
+        } catch (e) {
+          setErr(String(e && e.message ? e.message : e))
+        }
+      }, [state?.root])
+      return { state, err, busy, view, setView, load, run, cancel, tick }
     }
 
-    const STEP_DOC = [
-      ['P0', '需求与规则', 'spec.yaml 八节需求 + 规则来源；缺一项就 blocked'],
-      ['P1', '功能分块', '每块的输入/输出/关键器件/供电，接口必须闭合'],
-      ['P2', '器件选型', 'mpn/footprint/datasheet/value 四件套，缺手册记 warn'],
-      ['P3', '数据手册', '原厂 PDF + sha256；离线时保持 blocked，不假装通过'],
-      ['P4', '原理图/网表', 'KiCad .net / 嘉立创 .enet / CSV 统一成 netlist.json'],
-      ['P5', '封装核对', '网表引脚 ↔ 封装焊盘逐脚，pin1 方向与固定脚'],
-      ['P6', '布局', '聚类→分区→货架→力导向→去耦贴片→连接器贴边'],
-      ['P7', '布线', '距离场+A*+rip-up+降宽；策略与权重在此生效'],
-      ['P8', '检查/评审', '76 条 DRC/DFM + 三视图 + 三评审（fail-closed）'],
-      ['P9', '冻结出图', 'KiCad/epcb/Gerber/BOM + SHA-256 发行清单'],
-    ]
-
-    function Steps({ gates, phase }) {
-      const list = STEP_DOC.map(([id, name, desc]) => {
-        const st = (gates || {})[id] || 'pending'
-        const color = C[st] || C.pending
-        return h('div', { key: id, style: { ...S.item, borderLeftColor: color } },
-          h('div', null, h('b', null, `${id} ${name}`), h('span', { style: { ...S.mono, marginLeft: 8, color } }, st)),
-          h('div', { style: S.muted }, desc))
-      })
-      return h('div', { style: S.sec },
-        h('div', { style: S.secT }, 'PCB Forge 阶段说明（点上方门控可看当前状态）'),
-        h('div', { style: S.mono }, `当前阶段：${phase || '?'}　工程：${'由 pcb_* 工具自动跟随'}`),
-        list)
+    function Svg({ html, height }) {
+      if (!html) return null
+      return h('div', { style: { ...S.svgBox, height: height || undefined }, dangerouslySetInnerHTML: { __html: html } })
     }
 
-    function Metrics({ stats, drc }) {
+    function Empty({ title, hint, action, actionLabel }) {
+      return h('div', { style: S.empty },
+        h('div', { style: { fontWeight: 600, color: '#c8c8c8' } }, title),
+        hint ? h('div', { style: { fontSize: 11 } }, hint) : null,
+        action ? h('button', { style: S.btnPri, onClick: action }, actionLabel || '运行') : null)
+    }
+
+    function Metrics({ stats, drc, route }) {
       const s = stats || {}
       const c = (drc && drc.counts) || {}
       const cells = [
-        ['器件', s.footprints],
-        ['网络', s.nets],
-        ['走线', s.tracks],
-        ['过孔', s.vias],
-        ['DRC err', c.error ?? '—'],
-        ['DRC warn', c.warn ?? '—'],
+        ['器件', s.footprints, '#3d8fd1'],
+        ['网络', s.nets, '#3d8fd1'],
+        ['走线', s.tracks, '#39b37a'],
+        ['过孔', s.vias, '#39b37a'],
+        ['DRC err', c.error ?? '—', (c.error ?? 0) > 0 ? C.fail : '#39b37a'],
+        ['DRC warn', c.warn ?? '—', (c.warn ?? 0) > 0 ? C.blocked : '#39b37a'],
       ]
-      return h('div', { style: S.card }, cells.map(([k, v]) =>
-        h('div', { key: k, style: S.metric },
+      if (route && route.nets_total) cells.push(['布通率', `${route.nets_routed ?? 0}/${route.nets_total}`, '#b07ad8'])
+      return h('div', { style: S.card }, cells.map(([k, v, color]) =>
+        h('div', { key: k, style: { ...S.metric, borderTop: `2px solid ${color}` } },
           h('div', { style: S.metT }, k),
-          h('div', { style: { ...S.metV, color: k.startsWith('DRC err') && v > 0 ? C.fail : undefined } }, String(v ?? '—')))))
+          h('div', { style: { ...S.metV, color } }, String(v ?? '—')))))
     }
 
     function Gates({ gates }) {
       const ids = ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9']
-      return h('div', { style: S.row }, ids.map((id) => {
+      return h('div', { style: S.grid10 }, ids.map((id) => {
         const st = (gates || {})[id] || 'pending'
         const color = C[st] || C.pending
-        return h('span', { key: id, style: { ...S.chip, borderColor: color, color }, title: st },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: color, display: 'inline-block' } }),
-          `${id} ${st}`)
+        return h('div', { key: id, style: { ...S.gate, borderColor: color, background: `${color}18` }, title: st },
+          h('div', { style: { fontWeight: 700, color } }, id),
+          h('div', { style: { opacity: 0.75, marginTop: 1 } }, st))
       }))
     }
 
-    function Findings({ drc }) {
-      const list = (drc && drc.findings) || []
-      if (!list.length) return h('div', { style: S.sec }, h('div', { style: S.secT }, 'DRC 问题'), h('div', { style: S.muted }, '没有记录到问题'))
-      const top = list.slice(0, 8)
+    function BoardView({ state, p }) {
+      const [failed, setFailed] = useState(false)
+      const renders = state.renders || {}
+      const has = !!renders[p.view]
+      useEffect(() => { setFailed(false) }, [p.view, p.tick, has])
+      if (!has) {
+        return h(Empty, {
+          title: '尚无板图渲染',
+          hint: '项目还没有 renders/net-*.png。先跑一次 pcb_render，面板会自动显示顶面/底面/合成图。',
+          action: () => void p.run('render'),
+          actionLabel: '跑 pcb_render',
+        })
+      }
+      if (failed) {
+        return h(Empty, {
+          title: '板图读取失败',
+          hint: 'renders 里有文件但图片请求失败。重跑 pcb_render 后刷新。',
+          action: () => void p.run('render'),
+          actionLabel: '重新渲染',
+        })
+      }
+      return h('img', {
+        src: `/api/pcb-forge/render?view=${p.view}&t=${p.tick}-${renders[p.view] || ''}`,
+        style: S.img,
+        alt: 'board',
+        onError: () => setFailed(true),
+      })
+    }
+
+    function Progress({ state, p }) {
+      const pr = state.route_progress || {}
+      const running = !!pr.running
+      const has = pr.total > 0
+      if (!running && !has && !pr.partial) return null
+      const pct = Math.max(0, Math.min(100, Number(pr.percent ?? 0)))
+      const eta = Number(pr.eta_s || 0)
       return h('div', { style: S.sec },
-        h('div', { style: S.secT }, `DRC 问题（显示 ${top.length}/${list.length}）`),
-        top.map((f, i) => h('div', { key: i, style: { ...S.item, borderLeftColor: C[f.severity] || C.pending, borderLeftWidth: f.severity === 'error' ? 4 : 3 } },
-          h('div', null, h('b', null, f.severity || '?'), ' · ', f.rule || '', f.chapter ? `（第 ${f.chapter} 章）` : ''),
-          h('div', null, f.message || ''),
-          f.fix ? h('div', { style: S.muted }, '修法：', f.fix) : null)),
-        list.length > top.length ? h('div', { style: S.muted }, `还有 ${list.length - top.length} 条，见 reports/last.md`) : null)
+        h('div', { style: S.secT },
+          h('span', null, '布线进度'),
+          h('span', { style: { ...S.chip, color: running ? C.run : (pr.partial ? C.blocked : C.pass) } },
+            running ? '运行中' : (pr.partial ? '已暂停/可续跑' : '完成'))),
+        h('div', { style: S.row },
+          h('b', null, `${pr.done ?? 0}/${pr.total ?? '?'}`),
+          h('span', { style: S.muted }, `当前：${pr.net || '—'}`),
+          h('span', { style: S.muted }, `已用 ${Math.round(pr.elapsed_s || 0)}s`),
+          eta > 0 ? h('span', { style: S.muted }, `预计剩 ${Math.round(eta)}s`) : null,
+          pr.stop_reason ? h('span', { style: { color: C.blocked } }, `停止原因：${pr.stop_reason}`) : null),
+        h('div', { style: S.bar }, h('div', { style: { ...S.barFill, width: `${pct}%` } })),
+        h('div', { style: S.row },
+          running ? h('button', { style: S.btnDanger, onClick: () => void p.cancel() }, '取消布线') : null,
+          pr.partial && !running ? h('button', {
+            style: S.btnPri,
+            onClick: () => void p.run('route', { resume: true }),
+          }, '继续布线（resume）') : null,
+          (state.route_last?.nets_deferred_to_pour || []).length
+            ? h('span', { style: { ...S.chip, color: C.blocked } }, `GND 交铺铜：${(state.route_last.nets_deferred_to_pour || []).join(',')}`)
+            : null,
+          h('span', { style: S.mono }, `checkpoint ${pr.updated || ''}`)))
+    }
+
+    function Findings({ drc, p }) {
+      const list = (drc && drc.findings) || []
+      if (!drc?.ran) {
+        return h(Empty, { title: '尚未运行 DRC', hint: 'checks/drc.json 还不存在，先跑一次 pcb_drc。', action: () => void p.run('drc'), actionLabel: '跑 DRC' })
+      }
+      if (!list.length) return h('div', { style: S.sec }, h('div', { style: S.secT }, 'DRC 问题'), h('div', { style: { color: C.pass } }, '0 条问题'))
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT }, `DRC 问题（${list.length}）`),
+        h('table', { style: S.table },
+          h('thead', null, h('tr', null,
+            h('th', { style: S.th }, '级别'), h('th', { style: S.th }, '规则'), h('th', { style: S.th }, '说明'), h('th', { style: S.th }, '章'))),
+          h('tbody', null, list.slice(0, 12).map((f, i) => h('tr', { key: i },
+            h('td', { style: { ...S.td, color: f.severity === 'error' ? C.fail : C.blocked } }, f.severity || '?'),
+            h('td', { style: { ...S.td, ...S.mono } }, f.rule || ''),
+            h('td', { style: S.td }, f.message || ''),
+            h('td', { style: { ...S.td, ...S.mono } }, f.chapter || ''))))),
+        list.length > 12 ? h('div', { style: S.muted }, `还有 ${list.length - 12} 条，见 reports/last.md`) : null)
     }
 
     function Actions({ actions }) {
       const all = actions || []
       const last = all.length ? all[all.length - 1] : null
       const running = last && last.phase === 'start' ? last : null
-      const list = all.filter((a) => a.phase !== 'start').slice(-10).reverse()
+      const list = all.filter((a) => a.phase !== 'start').slice(-12).reverse()
       const elapsed = running ? Math.max(0, Math.round((Date.now() - new Date(running.ts).getTime()) / 1000)) : 0
       return h('div', { style: S.sec },
         h('div', { style: S.secT }, 'AI 动作'),
-        running ? h('div', { style: { ...S.item, borderLeftColor: '#1b5e9e' } },
-          h('div', { style: S.mono }, '进行中 · ', running.tool, ' · ', `${elapsed}s`),
+        running ? h('div', { style: { ...S.item, borderLeftColor: C.run } },
+          h('div', { style: S.mono }, `进行中 · ${running.tool} · ${elapsed}s`),
           h('div', { style: S.muted }, JSON.stringify(running.args || {}))) : null,
         list.length === 0 && !running ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）') :
           list.map((a, i) => h('div', { key: i, style: { ...S.item, borderLeftColor: a.ok ? C.pass : C.fail } },
-            h('div', { style: S.mono }, new Date(a.ts).toLocaleTimeString(), ' · ', a.tool, ' · ', `${a.ms} ms`),
+            h('div', { style: S.mono }, `${new Date(a.ts).toLocaleTimeString()} · ${a.tool} · ${a.ms} ms`),
             h('div', { style: S.muted }, a.ok ? 'ok' : `失败：${a.error || ''}`))))
     }
 
-    function Graph({ svg }) {
-      if (!svg) return h('div', { style: S.muted }, '尚未规划（先跑 pcb_plan）')
-      return h('div', { style: S.svgWrap, dangerouslySetInnerHTML: { __html: svg } })
+    function ReorderList({ items, labels, onChange, accent }) {
+      const [drag, setDrag] = useState(null)
+      const move = (from, to) => {
+        if (to < 0 || to >= items.length || from === to) return
+        const next = items.slice()
+        const [x] = next.splice(from, 1)
+        next.splice(to, 0, x)
+        onChange(next)
+      }
+      return h('div', null, items.map((id, i) => h('div', {
+        key: id,
+        draggable: true,
+        onDragStart: () => setDrag(i),
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => { e.preventDefault(); if (drag !== null) move(drag, i); setDrag(null) },
+        onDragEnd: () => setDrag(null),
+        style: { ...S.dragRow, borderColor: drag === i ? accent : '#333' },
+      },
+        h('span', { style: { ...S.mono, width: 16, opacity: 0.5 } }, `${i + 1}`),
+        h('span', { style: { flex: 1 } }, labels[id] || id),
+        h('span', { style: { ...S.mono, opacity: 0.45 } }, id),
+        h('button', { style: { ...S.btn, padding: '1px 5px' }, onClick: () => move(i, i - 1), title: '上移' }, '↑'),
+        h('button', { style: { ...S.btn, padding: '1px 5px' }, onClick: () => move(i, i + 1), title: '下移' }, '↓'))))
+    }
+
+    function Radar({ weights }) {
+      const w = 300
+      const hgt = 250
+      const cx = w / 2
+      const cy = hgt / 2 + 8
+      const r = 88
+      const axes = WEIGHTS.map(([k]) => k)
+      const n = axes.length
+      const pt = (i, v) => {
+        const ang = -Math.PI / 2 + 2 * Math.PI * i / n
+        const rr = r * Math.max(0.03, Math.min(10, v) / 10)
+        return [cx + rr * Math.cos(ang), cy + rr * Math.sin(ang)]
+      }
+      const polygon = axes.map((k, i) => pt(i, Number(weights?.[k] ?? 0)).join(',')).join(' ')
+      return h('svg', { width: '100%', viewBox: `0 0 ${w} ${hgt}`, style: { background: '#fff', borderRadius: 8 } },
+        h('rect', { width: w, height: hgt, fill: '#fff' }),
+        h('text', { x: 12, y: 18, fontSize: 12, fontWeight: 700, fill: '#222' }, '策略雷达（拖动滑条即时变化）'),
+        [0.25, 0.5, 0.75, 1].map((ring) => h('polygon', {
+          key: ring,
+          points: axes.map((_, i) => pt(i, ring * 10).join(',')).join(' '),
+          fill: 'none', stroke: '#dfe3e6', strokeWidth: 1,
+        })),
+        axes.map((k, i) => {
+          const [x, y] = pt(i, 10)
+          const [lx, ly] = pt(i, 12.2)
+          return h('g', { key: k },
+            h('line', { x1: cx, y1: cy, x2: x, y2: y, stroke: '#e6e9eb' }),
+            h('text', { x: lx, y: ly + 3, fontSize: 10, fill: '#333', textAnchor: lx > cx + 8 ? 'start' : (lx < cx - 8 ? 'end' : 'middle') },
+              `${axes[i]} ${Number(weights?.[k] ?? 0).toFixed(1)}`))
+        }),
+        h('polygon', { points: polygon, fill: '#1b5e9e', fillOpacity: 0.22, stroke: '#1b5e9e', strokeWidth: 1.8 }))
+    }
+
+    function Slider({ label, value, onChange, hint }) {
+      return h('div', { style: { display: 'grid', gridTemplateColumns: '76px 1fr 34px', gap: 8, alignItems: 'center' }, title: hint },
+        h('span', { style: { fontSize: 11 } }, label),
+        h('input', {
+          type: 'range', min: 0, max: 10, step: 0.5, value,
+          style: S.slider, onChange: (e) => onChange(Number(e.target.value)),
+        }),
+        h('span', { style: { ...S.mono, textAlign: 'right' } }, value.toFixed(1)))
+    }
+
+    function PolicyEditor({ state, p }) {
+      const server = state.policy || DEFAULT_POLICY
+      const [draft, setDraft] = useState(server)
+      const [dirty, setDirty] = useState(false)
+      const [saving, setSaving] = useState(false)
+      const [msg, setMsg] = useState('')
+      useEffect(() => {
+        if (!dirty) setDraft(server)
+      }, [server, dirty])
+      const patch = (fn) => {
+        setDraft((d) => {
+          const next = JSON.parse(JSON.stringify(d))
+          fn(next)
+          return next
+        })
+        setDirty(true)
+        setMsg('')
+      }
+      const toggle = (m) => patch((d) => {
+        const set = new Set(d.methods || [])
+        if (set.has(m)) set.delete(m); else set.add(m)
+        d.methods = METHODS.map(([k]) => k).filter((k) => set.has(k))
+      })
+      const save = async () => {
+        setSaving(true)
+        try {
+          await getJson('/api/pcb-forge/policy', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ project: state.root, policy: draft }),
+          })
+          setDirty(false)
+          setMsg('已保存到 board.json.route.policy，下一次布线生效')
+          void p.load()
+        } catch (e) {
+          setMsg(`保存失败：${e.message}`)
+        } finally {
+          setSaving(false)
+        }
+      }
+      const methods = new Set(draft.methods || [])
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 280px', gap: 10, alignItems: 'start' } },
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '布线方法（可多选组合）'),
+            h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 } },
+              METHODS.map(([k, name, hint]) => h('label', {
+                key: k,
+                style: { ...S.lane, display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer', borderColor: methods.has(k) ? '#2f7d55' : '#303030' },
+                title: hint,
+              },
+                h('input', { type: 'checkbox', checked: methods.has(k), onChange: () => toggle(k), style: { marginTop: 2 } }),
+                h('span', null,
+                  h('div', { style: { fontWeight: 600, fontSize: 11 } }, name),
+                  h('div', { style: { ...S.muted, fontSize: 10 } }, hint)))))),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '策略雷达'),
+            h(Radar, { weights: draft.weights }))),
+        h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 } },
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '六轴权重（0–10）'),
+            WEIGHTS.map(([k, label]) => h(Slider, {
+              key: k, label, value: Number(draft.weights?.[k] ?? 0),
+              hint: '影响网络排队分数；via/length 还会进入布线代价',
+              onChange: (v) => patch((d) => { d.weights = { ...(d.weights || {}), [k]: v } }),
+            }))),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '网络布线顺序（拖拽/↑↓）'),
+            h('div', { style: S.muted }, '类别车道：越靠前越先布；同车道内按 priority 分数'),
+            h(ReorderList, {
+              items: draft.order?.nets || DEFAULT_POLICY.order.nets,
+              labels: CAT_LABEL, accent: '#3d8fd1',
+              onChange: (next) => patch((d) => { d.order = { ...(d.order || {}), nets: next } }),
+            }))),
+        h('div', { style: S.sec },
+          h('div', { style: S.secT }, '器件摆放顺序（拖拽/↑↓）'),
+          h('div', { style: S.muted }, 'place 时先放靠前类别；连接器由贴边步骤单独处理'),
+          h('div', { style: { maxWidth: 520 } }, h(ReorderList, {
+            items: draft.order?.place || DEFAULT_POLICY.order.place,
+            labels: PLACE_LABEL, accent: '#39b37a',
+            onChange: (next) => patch((d) => { d.order = { ...(d.order || {}), place: next } }),
+          }))),
+        h('div', { style: S.row },
+          h('button', { style: S.btnPri, onClick: () => void save(), disabled: saving }, saving ? '保存中…' : '保存策略'),
+          h('button', { style: S.btn, onClick: () => { setDraft(JSON.parse(JSON.stringify(DEFAULT_POLICY))); setDirty(true); setMsg('') } }, '恢复默认'),
+          h('button', { style: S.btn, onClick: () => { setDraft(server); setDirty(false); setMsg('') } }, '撤销修改'),
+          h('span', { style: { ...S.muted, marginLeft: 6 } }, dirty ? '有未保存修改' : (msg || '与 board.json 同步'))),
+        msg && dirty ? h('div', { style: { ...S.muted, color: C.blocked } }, msg) : null,
+        h('div', { style: S.sec },
+          h('div', { style: S.secT }, '当前排队前 14 条（分数越小越先布）'),
+          h(Svg, { html: state.graphs?.priority?.svg })))
+    }
+
+    function Tabs({ tab, setTab, counts }) {
+      const items = [
+        ['overview', `总览`], ['network', `网络拓扑`], ['relations', `关系`],
+        ['drc', `DRC 热力${counts.drc ? ` ${counts.drc}` : ''}`],
+        ['policy', '布线策略'], ['actions', 'AI 动作'],
+      ]
+      return h('div', { style: S.row }, items.map(([k, label]) =>
+        h('button', { key: k, style: tab === k ? S.tabOn : S.tab, onClick: () => setTab(k) }, label)))
     }
 
     function Panel() {
       const p = usePanel()
       const s = p.state
+      const [tab, setTab] = useState('overview')
       if (p.err && !s) {
-        return h('div', { style: S.root }, h('div', { style: S.secT }, 'PCB Forge'), h('div', { style: S.err }, p.err),
+        return h('div', { style: S.root },
+          h('div', { style: S.title }, 'PCB Forge'),
+          h('div', { style: S.err }, p.err),
           h('div', { style: S.muted }, '先在对话里跑一次 pcb_status 或 pcb_demo，面板会自动跟随最近操作的工程。'))
       }
       if (!s) return h('div', { style: S.root }, h('div', { style: S.muted }, '读取中…'))
       const size = Array.isArray(s.size) ? `${s.size[0]} × ${s.size[1]} mm` : '—'
+      const sizeNote = s.size_source && s.size_source !== 'outline' ? `（按 ${s.size_source === 'footprints' ? '器件范围' : s.size_source} 估算）` : ''
       const views = [['front', '顶面'], ['back', '底面'], ['composite', '合成']]
+      const drcCount = s.drc?.counts?.error ?? s.drc?.counts?.warn ?? 0
+      const counts = { drc: drcCount || '' }
       return h('div', { style: S.root },
         h('div', { style: S.hdr },
           h('div', null,
-            h('div', { style: S.title }, s.project || 'PCB'),
-            h('div', { style: S.sub }, `阶段 ${s.phase || '?'} · ${size} · ${(s.footprints || []).length} 器件`),
+            h('div', { style: S.title }, 'PCB Forge'),
+            h('div', { style: S.sub }, `${s.project || 'PCB'} · 阶段 ${s.phase || '?'} · ${size}${sizeNote} · ${(s.footprints || []).length} 器件`),
             h('div', { style: S.mono }, s.root || '')),
-          h('div', { style: { display: 'flex', gap: 6 } },
-            h('button', { style: S.btn, onClick: () => void p.load(), disabled: p.busy }, '刷新'),
-            h('button', { style: S.btnPri, onClick: () => void p.run('drc', s.root), disabled: p.busy }, p.busy ? '运行中…' : '跑 DRC'))),
-        h('div', { style: S.row }, views.map(([v, label]) =>
-          h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
-        h('img', {
-          src: `/api/pcb-forge/render?view=${p.view}&t=${p.tick}`,
-          style: S.img,
-          alt: 'board',
-        }),
-        h(Metrics, { stats: s.stats, drc: s.drc }),
-        h(Gates, { gates: s.gates }),
-        h(Steps, { gates: s.gates, phase: s.phase }),
-        h(Findings, { drc: s.drc }),
-        h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Graph, { svg: s.graph && s.graph.svg })),
-        h(Actions, { actions: s.actions }))
-    }
-
-    function Title() {
-      return h('span', { style: { fontSize: 12, fontWeight: 600 } }, 'PCB Forge')
-    }
-
-    function Overlay({ onClose }) {
-      return h('div', {
-        style: {
-          position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,.55)',
-          display: 'flex', justifyContent: 'flex-end',
-        },
-      },
-        h('div', {
-          style: {
-            width: 'min(560px, 94vw)', background: '#141414', color: '#eee',
-            borderLeft: '1px solid #3a3a3a', display: 'flex', flexDirection: 'column',
-          },
-        },
-          h('div', {
-            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                     padding: '8px 10px', borderBottom: '1px solid #333' },
-          },
-            h('b', { style: { fontSize: 13 } }, 'PCB Forge'),
-            h('button', { style: S.btn, onClick: onClose }, '关闭')),
-          h('div', { style: { flex: 1, overflow: 'auto' } }, h(Panel))))
-    }
-
-    function DockButton() {
-      const [open, setOpen] = useState(false)
-      return h('div', { style: { display: 'inline-flex', gap: 6, alignItems: 'center' } },
-        h('button', {
-          style: { ...S.btn, borderColor: '#1f7a4d', fontWeight: 600 },
-          title: '打开 PCB Forge 面板',
-          onClick: () => setOpen(true),
-        }, 'PCB Forge'),
-        open ? h(Overlay, { onClose: () => setOpen(false) }) : null)
+          h('div', { style: S.row },
+            h('button', { style: S.btn, onClick: () => void p.load(), disabled: !!p.busy }, '刷新'),
+            h('button', { style: S.btn, onClick: () => void p.run('render'), disabled: !!p.busy }, p.busy === 'render' ? '渲染中…' : '跑渲染'),
+            h('button', { style: S.btn, onClick: () => void p.run('drc'), disabled: !!p.busy }, p.busy === 'drc' ? 'DRC 中…' : '跑 DRC'),
+            h('button', { style: S.btnPri, onClick: () => void p.run('route'), disabled: !!p.busy }, p.busy === 'route' ? '布线中…' : '跑布线'))),
+        h(Tabs, { tab, setTab, counts }),
+        h(Progress, { state: s, p }),
+        tab === 'overview' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: S.row }, views.map(([v, label]) =>
+            h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
+          h(BoardView, { state: s, p }),
+          h(Metrics, { stats: s.stats, drc: s.drc, route: s.route_last }),
+          h('div', { style: S.sec }, h('div', { style: S.secT }, 'P0–P9 门控'), h(Gates, { gates: s.gates })),
+          h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Svg, { html: s.graphs?.gates?.svg }))) : null,
+        tab === 'network' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: S.sec }, h('div', { style: S.secT }, '网络拓扑 · 板级空间视图'), h(Svg, { html: s.graphs?.topology?.svg })),
+          h('div', { style: S.sec }, h('div', { style: S.secT }, '网络优先级'), h(Svg, { html: s.graphs?.priority?.svg })),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '优先队列前 14 条'),
+            h('table', { style: S.table },
+              h('thead', null, h('tr', null, ['#', '网络', '类别', '分数', '预估长度', '过孔'].map((x) => h('th', { key: x, style: S.th }, x)))),
+              h('tbody', null, (s.policy_queue || []).slice(0, 14).map((r) => h('tr', { key: r.net },
+                h('td', { style: { ...S.td, ...S.mono } }, r.rank),
+                h('td', { style: S.td }, r.net),
+                h('td', { style: { ...S.td, color: '#b9c' } }, CAT_LABEL[r.category] || r.category),
+                h('td', { style: { ...S.td, ...S.mono } }, Number(r.priority).toFixed(2)),
+                h('td', { style: { ...S.td, ...S.mono } }, `${r.features?.est_length_mm ?? '?'} mm`),
+                h('td', { style: { ...S.td, ...S.mono } }, r.features?.via ?? '?'))))))) : null,
+        tab === 'relations' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: S.sec }, h('div', { style: S.secT }, '器件 · 网络关系矩阵'), h(Svg, { html: s.graphs?.relations?.svg })),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, '摆放顺序（策略生效后）'),
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+              (s.policy?.order?.place || []).map((cat) => h('span', { key: cat, style: { ...S.chip, borderColor: '#3d8fd1' } },
+                `${PLACE_LABEL[cat] || cat}`))))) : null,
+        tab === 'drc' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: S.sec }, h('div', { style: S.secT }, 'DRC 热力分布'), h(Svg, { html: s.graphs?.heatmap?.svg })),
+          h(Findings, { drc: s.drc, p })) : null,
+        tab === 'policy' ? h(PolicyEditor, { state: s, p }) : null,
+        tab === 'actions' ? h(Actions, { actions: s.actions }) : null)
     }
 
     function PcbIcon() {
@@ -268,20 +541,15 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        // 与 dsh-context / IG5 相同的形态：左侧导航条目 + main 整页
         try {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist', id: 'pcb-forge', order: 56,
             label: () => 'PCB Forge',
           }, PcbIcon))
-        } catch {
-          /* ignore */
-        }
+        } catch { /* ignore */ }
         try {
           ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'pcb-forge' }, Panel))
-        } catch {
-          /* ignore */
-        }
+        } catch { /* ignore */ }
       },
     }
   },

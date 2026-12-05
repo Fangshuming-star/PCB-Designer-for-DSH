@@ -15,7 +15,7 @@ import sys
 from typing import Any
 
 from . import (dfm, drc, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
-               netlist, place, pour, render, report, review, route, rules, stackup,
+               netlist, place, policy, pour, render, report, review, route, rules, stackup,
                util, yamlish)
 from .project import PHASES, Project, create_project
 from .rulebook import get_rulebook
@@ -42,6 +42,24 @@ def _lib(proj: Project):
 def _is_gnd_net(name: str) -> bool:
     import re
     return bool(re.fullmatch(r"(?i)(GND|AGND|PGND|DGND|VSS).*", str(name or "")))
+
+
+def _policy_arg(raw: str) -> dict:
+    """``--policy`` 可以是内联 JSON、文件路径，或空（用 board.json 里的）。"""
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        data = json.loads(text)
+    elif os.path.exists(text):
+        with open(text, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    else:
+        raise ValueError(f"--policy 既不是 JSON 也不是存在的文件：{text[:80]}")
+    if not isinstance(data, dict):
+        raise ValueError("--policy 必须是 JSON 对象")
+    # 允许直接给 methods/weights/order，也允许给 {"policy": {...}}
+    return data.get("policy") if isinstance(data.get("policy"), dict) else data
 
 
 def _out(data: dict, as_json: bool = True) -> None:
@@ -130,8 +148,16 @@ def cmd_board(args) -> int:
         stackup.STACK_PRESETS else model.Stackup.simple(layers, thickness)
     # 板框
     mech = spec.get("mechanical") or {}
-    size = mech.get("size_mm") or [0, 0]
+    size = mech.get("size_mm") or mech.get("size") or [0, 0]
+    if isinstance(size, dict):
+        size = [size.get("w") or size.get("width") or 0, size.get("h") or size.get("height") or 0]
+    if not isinstance(size, (list, tuple)) or len(size) < 2:
+        size = [0, 0]
     b = model.Board(name=p.name, stackup=st)
+    # 重新生成 board 时保留策略：route.policy 是用户/面板的配置，不属于「可推导几何」
+    old = p.read_board() if os.path.exists(p.path("board.json")) else None
+    if old is not None and getattr(old, "route", None):
+        b.route = dict(old.route)
     refs = set(parts) | (set(nl.components) if nl else set())
     for ref in sorted(refs):
         comp = parts.get(ref) or (nl.components.get(ref) if nl else None)
@@ -150,7 +176,12 @@ def cmd_board(args) -> int:
                 f.pads = dict(pinmap)
         b.nets = {n: len(v) for n, v in nl.nets.items()}
     # 尺寸：spec 给了就用，没给按器件面积估
-    w, h = float(size[0] or 0), float(size[1] or 0)
+    def _mm(v, default=0.0):
+        try:
+            return float(str(v).strip().lower().replace("mm", ""))
+        except (TypeError, ValueError):
+            return default
+    w, h = _mm(size[0]), _mm(size[1])
     if w <= 1 or h <= 1:
         w, h = place.suggest_board_size(b, None, margin=3.0)
     b.outline = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
@@ -214,7 +245,8 @@ def cmd_place(args) -> int:
     if b is None:
         return _fail("缺 board.json（先跑 board）")
     rep = place.auto_place(b, rs, place.PlaceOptions(margin=args.margin, gap=args.gap,
-                                                    iterations=args.iterations))
+                                                    iterations=args.iterations),
+                           policy=policy.load_board_policy(b))
     p.save_board(b)
     util.write_json(p.path("checks", "place.json"), rep)
     g = p.gate("P6")
@@ -232,17 +264,92 @@ def cmd_route(args) -> int:
     b = p.read_board(lib)
     if b is None:
         return _fail("缺 board.json")
+    # ---- 策略：CLI 覆盖 > board.json.route.policy > 默认 ------------------
+    try:
+        override = _policy_arg(getattr(args, "policy", "") or "")
+    except (ValueError, json.JSONDecodeError) as e:
+        return _fail(f"策略无效：{e}")
+    base_policy = policy.load_board_policy(b)
+    active_policy = policy.normalize({**base_policy, **override}) if override else base_policy
+    if override and getattr(args, "save_policy", False):
+        b.route = dict(b.route or {})
+        b.route["policy"] = active_policy
+        b.route["policy_updated"] = util.now_iso()
+
+    flags = policy.route_flags(active_policy)
+    progress_path = p.path("checks", "route-progress.json")
+    resume_info = {}
+    done0, total0 = 0, 0
+    only_nets = None
+    if getattr(args, "resume", False):
+        old = p.read_json("checks/route-progress.json", None) or {}
+        remaining = old.get("remaining") if isinstance(old, dict) else None
+        if not remaining:
+            old_route = p.read_json("checks/route.json", None) or {}
+            remaining = old_route.get("remaining") or old_route.get("nets_failed") or None
+        if not remaining:
+            return _fail("没有可续跑的进度（checks/route-progress.json 无 remaining）")
+        only_nets = tuple(str(x) for x in remaining if x)
+        done0 = int(old.get("done") or 0)
+        total0 = int(old.get("total") or 0) or (done0 + len(only_nets))
+        resume_info = {"resume": True, "remaining": len(only_nets), "done": done0,
+                       "total": total0}
+    if getattr(args, "nets", ""):
+        only_nets = tuple(n.strip() for n in str(args.nets).split(",") if n.strip())
+        resume_info = {**resume_info, "nets_filter": list(only_nets)}
     cleared = 0
-    if not getattr(args, "keep", False) and (b.tracks or b.vias):
+    if not getattr(args, "keep", False) and not getattr(args, "resume", False) and \
+            (b.tracks or b.vias):
         cleared = len(b.tracks) + len(b.vias)
         b.tracks.clear()
         b.vias.clear()
         for z in b.zones:
             z.filled = []
         p.journal("unroute", {"cleared": cleared})
-    opts = route.RouteOptions(res=args.res, ripup=not args.no_ripup, angle45=not args.no_45)
+    cancel_file = getattr(args, "cancel_file", "") or ""
+    if cancel_file and os.path.exists(cancel_file):
+        try:
+            os.remove(cancel_file)
+        except OSError:
+            pass
+    active_res = args.res if getattr(args, "res", None) is not None else route.suggest_res(b)
+    opts = route.RouteOptions(
+        res=active_res, ripup=not args.no_ripup, angle45=not args.no_45,
+        policy=active_policy,
+        max_iter=int(getattr(args, "max_iter", 60000) or 60000),
+        time_budget=float(getattr(args, "time_budget", 240.0) or 0),
+        cancel_file=cancel_file or None,
+        progress_path=progress_path,
+        max_nets=int(getattr(args, "max_nets", 0) or 0),
+        only_nets=only_nets,
+        progress_base=done0, progress_total=total0,
+    )
+    if not flags["astar"]:
+        opts.hard_check = False
     st = route.route_board(b, rs, opts)
     st["cleared_before"] = cleared
+    st["policy_used"] = active_policy
+    st["resume"] = resume_info
+    if getattr(args, "keep", False) or getattr(args, "resume", False):
+        st["kept_existing"] = True
+
+    # ---- 分段：未布完就保存现场，下一次 --resume 继续；不跑修复/门控 ----
+    if st.get("partial"):
+        p.save_board(b)
+        util.write_json(p.path("checks", "route.json"), st)
+        prog = p.read_json("checks/route-progress.json", None) or {}
+        prog.update({
+            "running": False, "partial": True, "resumable": True,
+            "remaining": st.get("remaining") or [],
+            "stop_reason": st.get("stopped_reason"),
+            "updated": util.now_iso(),
+        })
+        util.write_json(progress_path, prog)
+        _out({"ok": False, "partial": True, "resumable": True,
+              "route": st, "next": "pcbforge route <project> --resume --policy ...",
+              "reason": st.get("stopped_reason")})
+        return 0
+
     # ---- DRC 自修复：只针对「间距类」error，拆掉相关网络重布，逐轮加余量 ----
     repairs = []
     for attempt in range(2):
@@ -265,10 +372,11 @@ def cmd_route(args) -> int:
         b.vias = [v for v in b.vias if v.net not in nets]
         for z in b.zones:
             z.filled = []
-        sub = route.RouteOptions(res=args.res, ripup=not args.no_ripup,
+        sub = route.RouteOptions(res=active_res, ripup=not args.no_ripup,
                                  angle45=not args.no_45,
                                  clr_margin=0.06 * (attempt + 1),
-                                 only_nets=tuple(sorted(nets)))
+                                 only_nets=tuple(sorted(nets)),
+                                 policy=active_policy)
         st2 = route.route_board(b, rs, sub)
         repairs.append({"round": attempt + 1, "nets": sorted(nets),
                         "removed": before - len(b.tracks) + len(nets) * 0,
@@ -285,11 +393,73 @@ def cmd_route(args) -> int:
     st["nets_failed"] = failed
     st["nets_connected"] = sorted(n for n in conn)
     st["ok"] = not failed
+    st["partial"] = False
     p.save_board(b)
     util.write_json(p.path("checks", "route.json"), st)
+    util.write_json(progress_path, {
+        **(p.read_json("checks/route-progress.json", None) or {}),
+        "running": False, "phase": "done", "partial": False, "resumable": False,
+        "remaining": [], "percent": 100.0, "stop_reason": None,
+        "done": st.get("nets_total", 0), "total": st.get("nets_total", 0),
+        "result": {k: st.get(k) for k in ("nets_total", "nets_routed", "nets_failed",
+                                          "tracks_added", "vias_added", "length_mm")},
+        "updated": util.now_iso(),
+    })
     g = p.gate("P7")
     _out({"ok": st.get("ok") and g.ok, "route": st, "gate": g.as_dict()})
     return 0 if (st.get("ok") and g.ok) else 1
+
+
+def cmd_policy(args) -> int:
+    """读取/保存/解释 route.policy（面板与 CLI 共用同一条路径）。"""
+    p = Project(args.project)
+    b = p.read_board(_lib(p))
+    if b is None:
+        return _fail("缺 board.json（先跑 board）")
+    action = getattr(args, "action", "get") or "get"
+    if action == "set":
+        raw = getattr(args, "json", "") or ""
+        file = getattr(args, "file", "") or ""
+        if file:
+            with open(file, encoding="utf-8-sig") as f:
+                raw = f.read()
+        if not raw.strip():
+            return _fail("policy set 需要 --json 或 --file")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as e:
+            return _fail(f"策略 JSON 无效：{e}")
+        if isinstance(data.get("policy"), dict):
+            data = data["policy"]
+        try:
+            res = policy.save_board_policy(p, data)
+        except Exception as e:  # noqa: BLE001
+            return _fail(f"保存策略失败：{e}")
+        rs = _rule_set(p)
+        scored = policy.score_nets(b, rs, res["policy"])
+        util.write_json(p.path("checks", "policy.json"),
+                        {"ok": True, "policy": res["policy"],
+                         "summary": scored["summary"], "queue": scored["queue"],
+                         "at": util.now_iso()})
+        _out({"ok": True, "policy": res["policy"], "board": res["board"],
+              "summary": scored["summary"]})
+        return 0
+    active = policy.load_board_policy(b)
+    if getattr(args, "policy", ""):
+        try:
+            active = policy.normalize({**active, **_policy_arg(args.policy)})
+        except (ValueError, json.JSONDecodeError) as e:
+            return _fail(f"策略无效：{e}")
+    rs = _rule_set(p)
+    scored = policy.score_nets(b, rs, active)
+    if action == "score":
+        _out({"ok": True, "policy": active, "queue": scored["queue"],
+              "summary": scored["summary"]})
+        return 0
+    _out({"ok": True, "project": p.root, "policy": active,
+          "summary": scored["summary"],
+          "top": scored["queue"][:12]})
+    return 0
 
 
 def cmd_pour(args) -> int:
@@ -477,25 +647,31 @@ def cmd_status(args) -> int:
 
 
 def cmd_panel(args) -> int:
-    """插件面板的一次性聚合接口：状态 + 规划图 + DRC + 板摘要 + 动作日志。
+    """插件面板的一次性聚合接口：状态 + 图形 + 策略 + 进度 + 板摘要 + 动作日志。
 
     单独一条命令返回面板需要的全部数据，避免前端来回请求把宿主卡住。
+    所有图（门控/拓扑/关系/热力/雷达/优先级）都在这里生成 SVG，前端只负责摆放，
+    因此面板刷新不依赖任何前端图表库，也不联网。
     """
     from . import graph as graphmod
+    from . import policy as policy_mod
     p = Project(args.project)
     gates = {ph: (p.meta.get("gates") or {}).get(ph, {}).get("status") for ph in PHASES}
     failing = [ph for ph, st in gates.items() if st not in (None, "pass")]
-    board = p.read_board(_lib(p)) if os.path.exists(p.path("board.json")) else None
+    lib = _lib(p)
+    board = p.read_board(lib) if os.path.exists(p.path("board.json")) else None
     stats = board.stats() if board is not None else None
 
-    drc = {}
+    drc = {"ran": False, "counts": {}, "summary": "", "findings": []}
     if os.path.exists(p.path("checks", "drc.json")):
         d = util.read_json(p.path("checks", "drc.json"), {}) or {}
-        finds = (d.get("findings") or [])[:30]
-        drc = {"counts": d.get("counts") or {}, "summary": d.get("summary") or "",
+        finds = (d.get("findings") or [])[:80]
+        drc = {"ran": True, "ok": d.get("ok"), "counts": d.get("counts") or {},
+               "summary": d.get("summary") or "",
                "findings": [{"rule": f.get("rule"), "severity": f.get("severity"),
                              "message": f.get("message"), "fix": f.get("fix"),
-                             "chapter": f.get("chapter"), "refs": f.get("refs") or []}
+                             "chapter": f.get("chapter"), "refs": f.get("refs") or [],
+                             "location": f.get("location")}
                             for f in finds],
                "connectivity": d.get("connectivity") or {}}
 
@@ -510,11 +686,23 @@ def cmd_panel(args) -> int:
                             "w": round(bb.w, 2), "h": round(bb.h, 2)})
         except Exception:  # noqa: BLE001
             pass
-    size = None
-    if board is not None and board.outline:
-        xs = [pt[0] for pt in board.outline]
-        ys = [pt[1] for pt in board.outline]
-        size = [round(max(xs) - min(xs), 2), round(max(ys) - min(ys), 2)]
+    # 尺寸兜底：board.outline → 器件范围 → spec.mechanical.size_mm；永远解释来源
+    size, size_source = None, "none"
+    if board is not None:
+        w, h, src = board.outline_size()
+        if w > 0 and h > 0:
+            size, size_source = [round(w, 2), round(h, 2)], src
+    if not size:
+        spec = p.read_spec() or {}
+        mech = spec.get("mechanical") or {}
+        raw = mech.get("size_mm") or mech.get("size") or []
+        try:
+            if isinstance(raw, dict):
+                raw = [raw.get("w") or raw.get("width"), raw.get("h") or raw.get("height")]
+            size = [round(float(raw[0]), 2), round(float(raw[1]), 2)]
+            size_source = "spec"
+        except (TypeError, ValueError, IndexError):
+            size, size_source = [0, 0], "none"
     renders = {}
     for name in ("net-composite.png", "net-front.png", "net-back.png"):
         if os.path.exists(p.path("renders", name)):
@@ -530,15 +718,67 @@ def cmd_panel(args) -> int:
         except Exception:  # noqa: BLE001
             actions = []
 
-    g = graphmod.plan_graph(p)
-    out = {"ok": True, "project": p.name, "root": p.root, "phase": p.phase,
-           "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
-           "footprints": fps, "drc": drc, "renders": renders, "actions": actions,
-           "graph": {"mermaid": g["mermaid"], "svg": g["svg"], "summary": g["summary"]},
-           "files": {k: os.path.exists(p.path(k)) for k in
-                     ("spec.yaml", "parts.csv", "netlist.json", "board.json",
-                      "checks/drc.json", "release/SHA256-files.json")}}
-    _out(out)
+    # ---- 策略 / 图形 -------------------------------------------------------
+    active_policy = policy_mod.load_board_policy(board) if board is not None else \
+        policy_mod.normalize(None)
+    scored = {"queue": [], "summary": {}}
+    if board is not None:
+        try:
+            scored = policy_mod.score_nets(board, _rule_set(p), active_policy)
+        except Exception:  # noqa: BLE001
+            scored = {"queue": [], "summary": {}}
+    graphs = {"gates": {}, "topology": {}, "relations": {}, "heatmap": {},
+              "radar": {}, "priority": {}}
+    try:
+        g = graphmod.plan_graph(p)
+        graphs["gates"] = {"svg": g["svg"], "mermaid": g["mermaid"], "summary": g["summary"]}
+    except Exception:  # noqa: BLE001
+        graphs["gates"] = {"svg": "", "mermaid": "", "summary": {}}
+    if board is not None:
+        try:
+            graphs["topology"] = graphmod.topology_svg(board, _rule_set(p), scored)
+        except Exception:  # noqa: BLE001
+            graphs["topology"] = {"svg": ""}
+        try:
+            graphs["relations"] = graphmod.relationship_svg(board, _rule_set(p), scored)
+        except Exception:  # noqa: BLE001
+            graphs["relations"] = {"svg": ""}
+        try:
+            graphs["heatmap"] = graphmod.drc_heatmap_svg(board, drc.get("findings"),
+                                                         ran=drc.get("ran", False))
+        except Exception:  # noqa: BLE001
+            graphs["heatmap"] = {"svg": ""}
+    try:
+        graphs["radar"] = graphmod.policy_radar_svg(active_policy)
+    except Exception:  # noqa: BLE001
+        graphs["radar"] = {"svg": ""}
+    try:
+        graphs["priority"] = graphmod.priority_bars_svg(scored)
+    except Exception:  # noqa: BLE001
+        graphs["priority"] = {"svg": ""}
+
+    route_progress = p.read_json("checks/route-progress.json", None) or {}
+    route_last = p.read_json("checks/route.json", None) or {}
+    result = {
+        "ok": True, "project": p.name, "root": p.root, "phase": p.phase,
+        "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
+        "size_source": size_source,
+        "outline": [[round(x, 3), round(y, 3)] for x, y in (board.outline if board else [])],
+        "footprints": fps, "drc": drc, "renders": renders, "actions": actions,
+        "policy": active_policy,
+        "policy_summary": scored.get("summary") or {},
+        "policy_queue": (scored.get("queue") or [])[:120],
+        "graphs": graphs,
+        "route_progress": route_progress,
+        "route_last": {k: route_last.get(k) for k in
+                       ("ok", "partial", "nets_total", "nets_routed", "nets_failed",
+                        "nets_deferred_to_pour", "tracks_added", "vias_added", "seconds",
+                        "stopped_reason", "remaining")} if route_last else {},
+        "files": {k: os.path.exists(p.path(k)) for k in
+                  ("spec.yaml", "parts.csv", "netlist.json", "board.json",
+                   "checks/drc.json", "checks/route.json", "release/SHA256-files.json")},
+    }
+    _out(result)
     return 0
 
 
@@ -671,15 +911,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_place)
 
     p = sub.add_parser("route", help="自动布线"); p.add_argument("project")
-    p.add_argument("--res", type=float, default=0.1)
+    p.add_argument("--res", type=float, default=None,
+                   help="栅格 mm（缺省按板面积/网络数自动选 0.1–0.25）")
+    p.add_argument("--max-iter", dest="max_iter", type=int, default=60000,
+                   help="单个连接的 A* 迭代上限（默认 60000）")
     p.add_argument("--no-ripup", action="store_true"); p.add_argument("--no-45", action="store_true")
     p.add_argument("--keep", action="store_true", help="保留已有走线（默认先清空重布）")
     p.add_argument("--no-repair", action="store_true", help="关闭 DRC 自修复重布")
+    p.add_argument("--policy", default="", help="策略 JSON 或策略文件（缺省用 board.json.route.policy）")
+    p.add_argument("--save-policy", action="store_true", help="把 --policy 写回 board.json")
+    p.add_argument("--time-budget", dest="time_budget", type=float, default=240.0,
+                   help="单次运行秒数上限（0=不限）；到点保存现场，--resume 续跑")
+    p.add_argument("--resume", action="store_true", help="从 checks/route-progress.json 的 remaining 续跑")
+    p.add_argument("--cancel-file", dest="cancel_file", default="",
+                   help="出现该文件时在检查点停下（面板取消按钮用）")
+    p.add_argument("--max-nets", dest="max_nets", type=int, default=0,
+                   help="单次最多布多少个网络（与时间预算取先到者）")
+    p.add_argument("--nets", default="", help="只布这些网络（逗号分隔，调试/修复用）")
     p.set_defaults(func=cmd_route)
 
     p = sub.add_parser("pour", help="铺铜/缝合孔"); p.add_argument("project")
     p.add_argument("--spacing", type=float, default=4.0)
     p.add_argument("--no-stitch", action="store_true"); p.set_defaults(func=cmd_pour)
+
+    p = sub.add_parser("policy", help="布线策略：读取/保存/解释 route.policy")
+    p.add_argument("project")
+    p.add_argument("action", nargs="?", default="get", choices=["get", "set", "score"])
+    p.add_argument("--json", default="", help="内联 JSON 策略")
+    p.add_argument("--file", default="", help="策略 JSON 文件")
+    p.add_argument("--policy", default="", help="get/score 时临时覆盖（不写盘）")
+    p.set_defaults(func=cmd_policy)
 
     p = sub.add_parser("drc", help="DRC + DFM + 报告"); p.add_argument("project")
     p.set_defaults(func=cmd_drc)

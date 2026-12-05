@@ -13,7 +13,7 @@ npm pack --pack-destination dist
 打包前请先跑：
 
 ```bash
-python -m unittest discover -s python/tests    # 103 项
+python -m unittest discover -s python/tests    # 121 项
 node --test tests/                             # 插件 JS
 node scripts/check.mjs                         # 包结构/文案/图标/引擎
 ```
@@ -21,8 +21,8 @@ node scripts/check.mjs                         # 包结构/文案/图标/引擎
 ## 发布到 GitHub Release
 
 ```bash
-gh release create v1.0.0 dist/dsh-pcb-forge-1.0.0.tgz \
-  --title "v1.0.0" --notes-file CHANGELOG.md
+gh release create v1.4.0 dist/dsh-pcb-forge-1.4.0.tgz \
+  --title "v1.4.0" --notes-file CHANGELOG.md
 ```
 
 或在 GitHub 网页端：**Releases → Draft a new release → 选择 tag → 上传 `dist/dsh-pcb-forge-<version>.tgz`**。
@@ -30,6 +30,6 @@ gh release create v1.0.0 dist/dsh-pcb-forge-1.0.0.tgz \
 ## 给 DSH 用户安装
 
 ```bash
-dsh plugin --profile desktop add ./dsh-pcb-forge-1.0.0.tgz
+dsh plugin --profile desktop add ./dsh-pcb-forge-1.4.0.tgz
 # 或在 DSH 的 Plugins → Add plugin 里选 tarball / 本地目录
 ```

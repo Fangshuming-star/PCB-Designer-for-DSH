@@ -7,7 +7,7 @@
 
 ```bash
 git clone <repo> && cd dsh-pcb-forge
-python -m unittest discover -s python/tests    # 103 项
+python -m unittest discover -s python/tests    # 121 项
 node --test tests/                             # 插件 JS（用假 ctx，不需要 DSH）
 node scripts/check.mjs                         # 打包自检（含引擎与图标/文案）
 ```

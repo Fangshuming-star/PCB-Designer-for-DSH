@@ -282,7 +282,43 @@ class Project:
         if not os.path.exists(p):
             return None
         b = Board.load(p, lib=lib)
-        return b
+        return self._repair_outline(b)
+
+    def _repair_outline(self, board):
+        """板框退化（bbox 宽或高=0）时按 spec / 器件范围补一个矩形。
+
+        真实事故：`sc2027-threadneedle` 的 board.json 被某次失败流程写成了 x 全 0 的
+        outline，面板显示成 `0 × 80 mm`。`parse_outline` 已经能宽容解析，但退化数据
+        本身无法用于渲染/布线；这里给出**确定性修复**并在 `problems` 留痕：
+        优先 spec.mechanical.size_mm，其次器件 courtyard 并集外扩 1 mm。
+        只在内存里修，是否落盘由下一次 save_board 决定。
+        """
+        try:
+            w, h, src = board.outline_size()
+        except Exception:  # noqa: BLE001
+            w, h, src = 0.0, 0.0, "none"
+        if w > 1e-6 and h > 1e-6 and src == "outline":
+            return board
+        spec = self.read_spec() or {}
+        mech = spec.get("mechanical") or {}
+        raw = mech.get("size_mm") or mech.get("size") or []
+        try:
+            if isinstance(raw, dict):
+                raw = [raw.get("w") or raw.get("width"), raw.get("h") or raw.get("height")]
+            sw, sh = float(raw[0]), float(raw[1])
+        except (TypeError, ValueError, IndexError):
+            sw, sh = 0.0, 0.0
+        if sw > 1e-6 and sh > 1e-6:
+            board.outline = [(0.0, 0.0), (sw, 0.0), (sw, sh), (0.0, sh)]
+            board.problems.append(
+                f"outline 缺失/退化，已按 spec.mechanical.size_mm={sw:g}×{sh:g} 修复")
+            return board
+        fb = board.footprint_bbox()
+        if fb.w > 1e-6 and fb.h > 1e-6:
+            board.outline = [(fb.x0 - 1, fb.y0 - 1), (fb.x1 + 1, fb.y0 - 1),
+                             (fb.x1 + 1, fb.y1 + 1), (fb.x0 - 1, fb.y1 + 1)]
+            board.problems.append("outline 缺失/退化，已按器件范围外扩 1 mm 修复")
+        return board
 
     def save_board(self, board) -> None:
         board.save(self.path("board.json"))

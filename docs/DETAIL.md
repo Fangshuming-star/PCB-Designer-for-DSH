@@ -17,7 +17,9 @@
 5. **自动布局（P6）**：连通性聚类 → treemap 分区 → 货架 → 力导向（改进门只接受不变差）→
    去耦电容贴电源脚 → 连接器贴边 → 方向/交换优化。
 6. **自动布线（P7）**：两趟倒角距离场 + 八方向 A* + 换层代价 + rip-up 拆线重布 + 45° 后处理
-   （逐段复核间距）+ 细间距降宽 + 孔到孔检查。
+   （逐段复核间距）+ 细间距降宽 + 孔到孔检查。v1.4 起由 `board.json.route.policy` 驱动：
+   方法组合（astar/ripup/neckdown/diffpair/length_first/via_min）、六轴权重、网络与器件顺序；
+   支持时间预算、分段续跑与取消。
 7. **铺铜**：GND 铜皮栅格填充（边界跟踪 + Douglas-Peucker + 孤岛删除）+ 缝合过孔。
 8. **检查（P8）**：76 条规则（板级/布局/几何/差分/等长/铜面/一致性/DFM），每条带手册章号与修法；
    渲染 front/back/composite 三视图并做图片有效性检查。
@@ -26,7 +28,7 @@
 10. **冻结出图（P9）**：KiCad `.kicad_pcb`（嘉立创EDA 可直接导入）、原生 `.epcb`（beta）、
     Gerber RS-274X + Excellon、BOM + 贴片坐标，全部写完回读校验，并生成 SHA-256 发行清单。
 
-## 17 个工具
+## 18 个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -37,8 +39,8 @@
 | `pcb_select` | P2 选型契约 + BOM |
 | `pcb_netlist` | 导入网表（四种来源） |
 | `pcb_board` | 生成 board.json（叠层/板框/器件） |
-| `pcb_place` | 自动布局 |
-| `pcb_route` | 自动布线 |
+| `pcb_place` | 自动布局（按策略摆放顺序） |
+| `pcb_route` | 自动布线（策略/分段/可续跑） |
 | `pcb_pour` | 铺铜 + 缝合孔 |
 | `pcb_drc` | DRC + DFM + 报告 |
 | `pcb_render` | 三视图渲染 + 有效性检查 |
@@ -46,6 +48,7 @@
 | `pcb_review` | 三评审（init/merge/checklist） |
 | `pcb_gate` | P0–P9 门控 |
 | `pcb_report` | 重新生成人读报告 |
+| `pcb_gateway` | 嘉立创EDA 联调前提检查 |
 | `pcb_rulebook` | 手册检索/整章/签收 |
 
 所有工具只做**固定动作**，不提供任意 shell 或任意 Python 执行入口。
@@ -61,6 +64,21 @@ pcb_board → pcb_place → pcb_route → pcb_pour → pcb_drc → pcb_render �
 并在 P8 停下来让你安排评审；最后 `freeze` 出 SHA-256 清单。
 
 想先验证环境是否可用：让它调用 `pcb_demo`（约 15–30 秒，产出示例板 + Gerber + 报告）。
+
+## 图形化工作台
+
+插件在 DSH 左侧导航注册 **PCB Forge** 整页：
+
+- 总览：板图三视图、指标卡、P0–P9 门控图、阶段规划图（无 renders 时显示「先跑 pcb_render」空态）；
+- 网络拓扑：器件按真实坐标落位，前 30 条网络按策略优先级连线；
+- 关系：器件-网络邻接矩阵；
+- DRC 热力：4 mm 网格热力 + 问题点；
+- 布线策略：方法勾选、六轴滑条、网络/器件顺序拖拽，保存到 `board.json.route.policy`；
+- AI 动作：`pcb_*` 调用时间线；
+- 布线进度：done/total、当前网络、ETA，可取消/续跑。
+
+所有图都是 Host 侧 Python 生成的自包含 SVG，离线可复现；图形化手法与手册的对应关系见
+`docs/GRAPHICS.md`，策略规范见 `docs/ROUTE-POLICY.md`。
 
 ## 依赖
 
