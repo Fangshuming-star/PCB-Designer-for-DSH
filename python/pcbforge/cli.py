@@ -297,6 +297,7 @@ def cmd_route(args) -> int:
     if getattr(args, "nets", ""):
         only_nets = tuple(n.strip() for n in str(args.nets).split(",") if n.strip())
         resume_info = {**resume_info, "nets_filter": list(only_nets)}
+    debug_nets = only_nets if (only_nets and not getattr(args, "resume", False)) else None
     cleared = 0
     if not getattr(args, "keep", False) and not getattr(args, "resume", False) and \
             (b.tracks or b.vias):
@@ -316,7 +317,7 @@ def cmd_route(args) -> int:
     opts = route.RouteOptions(
         res=active_res, ripup=not args.no_ripup, angle45=not args.no_45,
         policy=active_policy,
-        max_iter=int(getattr(args, "max_iter", 60000) or 60000),
+        max_iter=int(getattr(args, "max_iter", 300000) or 300000),
         time_budget=float(getattr(args, "time_budget", 240.0) or 0),
         cancel_file=cancel_file or None,
         progress_path=progress_path,
@@ -353,7 +354,7 @@ def cmd_route(args) -> int:
     # ---- DRC 自修复：只针对「间距类」error，拆掉相关网络重布，逐轮加余量 ----
     repairs = []
     for attempt in range(2):
-        if getattr(args, "no_repair", False):
+        if getattr(args, "no_repair", False) or debug_nets:
             break
         d = drc.run(b, rs)
         viol = [f for f in d.get("findings") or []
@@ -388,13 +389,23 @@ def cmd_route(args) -> int:
     # 最终以「连通性」判定布通，而不是各轮结果的并集（重布可能已修好）
     from .drc import connectivity_report
     conn = connectivity_report(b)
+    scope = set(debug_nets) if debug_nets else None
     failed = sorted(n for n, info in conn.items()
-                    if info["clusters"] > 1 and not (opts.gnd_by_pour and _is_gnd_net(n)))
+                    if (scope is None or n in scope) and info["clusters"] > 1
+                    and not (opts.gnd_by_pour and _is_gnd_net(n)))
     st["nets_failed"] = failed
-    st["nets_connected"] = sorted(n for n in conn)
+    st["nets_connected"] = sorted(n for n in conn if scope is None or n in scope)
     st["ok"] = not failed
     st["partial"] = False
+    if debug_nets:
+        st["debug_nets"] = list(debug_nets)
     p.save_board(b)
+    if debug_nets:
+        # 调试只布指定网络：单独落盘，不覆盖正式 route.json / 进度 / P7 门控
+        util.write_json(p.path("checks", "route-debug.json"), st)
+        _out({"ok": st["ok"], "route": st, "debug": True,
+              "note": "只布了 --nets 指定网络；结果写 checks/route-debug.json"})
+        return 0 if st["ok"] else 1
     util.write_json(p.path("checks", "route.json"), st)
     util.write_json(progress_path, {
         **(p.read_json("checks/route-progress.json", None) or {}),
@@ -913,8 +924,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("route", help="自动布线"); p.add_argument("project")
     p.add_argument("--res", type=float, default=None,
                    help="栅格 mm（缺省按板面积/网络数自动选 0.1–0.25）")
-    p.add_argument("--max-iter", dest="max_iter", type=int, default=60000,
-                   help="单个连接的 A* 迭代上限（默认 60000）")
+    p.add_argument("--max-iter", dest="max_iter", type=int, default=300000,
+                   help="单个连接的 A* 迭代上限（默认 300000，按网络跨度自适应到 60000 起）")
     p.add_argument("--no-ripup", action="store_true"); p.add_argument("--no-45", action="store_true")
     p.add_argument("--keep", action="store_true", help="保留已有走线（默认先清空重布）")
     p.add_argument("--no-repair", action="store_true", help="关闭 DRC 自修复重布")

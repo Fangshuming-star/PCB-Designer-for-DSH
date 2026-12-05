@@ -46,7 +46,7 @@ class RouteOptions:
     res: float = 0.1                 # 栅格分辨率 mm
     margin: float = 1.0              # 板边留白
     via_cost: float = 9.0            # 换层代价（单位：格）；策略里的 via_min 会再放大
-    max_iter: int = 60_000          # 单个连接 A* 上限（超过判失败，交给 rip-up/降宽）
+    max_iter: int = 300_000         # 单个连接 A* 上限；按网络跨度自适应，最多到这个上限
     ripup: bool = True
     ripup_tries: int = 4
     angle45: bool = True
@@ -794,6 +794,13 @@ class Router:
         start_states = [(li * g.N + c, li) for li, cells in starts.items() for c in cells]
         if not start_states:
             return None
+        # 自适应上限用「起终点包围盒」的跨度，而不是只看终点；否则跨半块板的长线
+        # 会被当成短线，60k 次迭代不够展开而误判 no_path。
+        spts = [g.ij(s % g.N) for s, _li in start_states]
+        all_pts = pts + spts
+        span_i = max(p[0] for p in all_pts) - min(p[0] for p in all_pts)
+        span_j = max(p[1] for p in all_pts) - min(p[1] for p in all_pts)
+        span = max(span_i, span_j)
         for s, _li in start_states:
             if s in goal_idx:
                 return []
@@ -808,7 +815,8 @@ class Router:
             dist[s] = 0.0
             heapq.heappush(pq, (h, 0.0, s))
         it = 0
-        max_iter = self.opts.max_iter
+        # 自适应上限：跨半块板的长线需要更多展开，短线不该浪费 30 万次迭代。
+        max_iter = min(self.opts.max_iter, max(60_000, int(span * 400)))
         while pq:
             it += 1
             if it > max_iter:

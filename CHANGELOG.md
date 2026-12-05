@@ -18,7 +18,8 @@ All notable changes to this plugin are documented here. The format follows
   cancel sentinel inside A* every 2048 iterations, saves a resumable partial board, and supports
   `--resume`. The plugin tool auto-runs up to 3 chunks of 240 s. Neckdown retries no longer
   rebuild the whole distance field (staged tracks are registered only after the net succeeds),
-  A* iteration cap defaults to 60 k, and `--res` auto-selects 0.1–0.25 mm by board
+  A* iteration cap defaults to an adaptive 60 k–300 k (span × 400, min 60 k), and `--res`
+  auto-selects 0.1–0.25 mm by board area/net count
   area/net count (0.2 mm for the 122×80 mm project).
 - **Broken board image in the panel**: when `renders/net-*.png` is missing the panel now shows a
   "先跑 pcb_render" empty state with a render button; a failed image request also shows a
