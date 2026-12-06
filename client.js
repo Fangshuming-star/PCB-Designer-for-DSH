@@ -537,6 +537,8 @@ window.__ModuleLoader__.load({
           h('button', { style: S.btnPri, onClick: () => void p.run('eda-status'), disabled: !!p.busy }, '检测 JLC'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-extensions'), disabled: !!p.busy }, '扩展能力'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-shot'), disabled: !!p.busy }, '截 JLC 画布'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-import-board'), disabled: !!p.busy }, '导入 PCB（预览）'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-schematic'), disabled: !!p.busy }, '原理图计划'),
           st.error ? h('span', { style: { ...S.muted, color: C.blocked } }, st.error) : null))
     }
 
