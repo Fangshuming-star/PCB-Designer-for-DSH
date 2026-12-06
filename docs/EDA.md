@@ -301,6 +301,8 @@ status/project/shot 的数据形状与空文档诊断。
 pcb_eda action=schematic yes=true     # 器件/网标/短线落到 JLC 原理图
 pcb_eda action=project                 # 读回图页/器件
 pcb_eda action=draw-pcb yes=true      # 当前 JLC 工程内新建 PCB，原生图元直画
+pcb_eda action=jlc-auto yes=true      # JLC autoLayout + autoRouting(45°)
+pcb_eda action=workflow mode=both yes=true  # 只原理图/只PCB/两者
 pcb_eda action=shot                   # 截 JLC 画布
 ```
 

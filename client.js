@@ -195,7 +195,7 @@ window.__ModuleLoader__.load({
             h('div', null, h('b', null, x.kind || 'issue'), x.ref ? ` · ${x.ref}` : ''),
             x.reason ? h('div', { style: S.muted }, x.reason) : null))) : null,
         h('div', { style: S.row },
-          h('button', { style: S.btn, onClick: () => void p.run('place') }, '重新布局（严格模式）'),
+          h('button', { style: S.btn, onClick: () => { if (window.confirm('让嘉立创自动布局/45° 布线？')) void p.run('eda-jlc-auto', { yes: true }) } }, 'JLC 自动布局/45°布线'),
           h('span', { style: S.muted }, (audit.recommendations || []).slice(0, 1).join(''))))
     }
 
@@ -536,9 +536,16 @@ window.__ModuleLoader__.load({
         h('div', { style: S.row },
           h('button', { style: S.btnPri, onClick: () => void p.run('eda-status'), disabled: !!p.busy }, '检测 JLC'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-extensions'), disabled: !!p.busy }, '扩展能力'),
-          h('button', { style: S.btn, onClick: () => void p.run('eda-shot'), disabled: !!p.busy }, '截 JLC 画布'),
-          h('button', { style: S.btnPri, onClick: () => void p.run('eda-draw-pcb'), disabled: !!p.busy }, '直接画 PCB（预览）'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-shot'), disabled: !!p.busy }, '截 JLC 画布')),
+        h('div', { style: S.row },
+          h('span', { style: S.muted }, 'JLC 组合：'),
+          h('button', { style: S.btnPri, onClick: () => { if (window.confirm('只在嘉立创画原理图？')) void p.run('eda-workflow', { mode: 'schematic', yes: true }) }, disabled: !!p.busy }, '只原理图'),
+          h('button', { style: S.btnPri, onClick: () => { if (window.confirm('只在嘉立创画 PCB？（当前工程需已有原理图）')) void p.run('eda-workflow', { mode: 'pcb', yes: true }) }, disabled: !!p.busy }, '只 PCB'),
+          h('button', { style: S.btnPri, onClick: () => { if (window.confirm('在嘉立创画原理图+PCB，并跑原生 45° 自动布线？')) void p.run('eda-workflow', { mode: 'both', yes: true }) }, disabled: !!p.busy }, '原理图+PCB')),
+        h('div', { style: S.row },
+          h('button', { style: S.btn, onClick: () => void p.run('eda-draw-pcb'), disabled: !!p.busy }, '直接画 PCB（预览）'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-schematic'), disabled: !!p.busy }, '原理图计划'),
+          h('button', { style: S.btn, onClick: () => { if (window.confirm('让嘉立创自己自动布局 + 45° 自动布线？')) void p.run('eda-jlc-auto', { yes: true }) }, disabled: !!p.busy }, 'JLC 自动布局/45°布线'),
           st.error ? h('span', { style: { ...S.muted, color: C.blocked } }, st.error) : null))
     }
 
@@ -689,7 +696,7 @@ window.__ModuleLoader__.load({
             h('button', { style: S.btn, onClick: () => void p.load(), disabled: !!p.busy }, '刷新'),
             h('button', { style: S.btn, onClick: () => void p.run('render'), disabled: !!p.busy }, p.busy === 'render' ? '渲染中…' : '跑渲染'),
             h('button', { style: S.btn, onClick: () => void p.run('drc'), disabled: !!p.busy }, p.busy === 'drc' ? 'DRC 中…' : '跑 DRC'),
-            h('button', { style: S.btnPri, onClick: () => void p.run('route'), disabled: !!p.busy }, p.busy === 'route' ? '布线中…' : '跑布线'))),
+            h('button', { style: S.btnPri, onClick: () => { if (window.confirm('让嘉立创自动布局并 45° 自动布线？')) void p.run('eda-jlc-auto', { yes: true }) }, disabled: !!p.busy }, p.busy === 'eda-jlc-auto' ? 'JLC 布线中…' : 'JLC 45°布线'))),
         h(Tabs, { tab, setTab, counts }),
         h(Progress, { state: s, p }),
         tab === 'overview' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },

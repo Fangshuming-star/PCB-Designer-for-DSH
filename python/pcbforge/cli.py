@@ -989,10 +989,20 @@ def cmd_eda(args) -> int:
                                 name=getattr(args, "name", "") or "",
                                 stub=getattr(args, "stub", 1),
                                 max_components=getattr(args, "max_components", 0) or 0,
-                                launch_eda=getattr(args, "launch_eda", False))
+                                launch_eda=getattr(args, "launch_eda", False),
+                                reuse_current=getattr(args, "reuse_current", False))
         elif action == "draw-pcb":
             res = eda.draw_pcb(project, yes=getattr(args, "yes", False),
                                schematic_uuid=getattr(args, "schematic", "") or "",
+                               launch_eda=getattr(args, "launch_eda", False))
+        elif action == "jlc-auto":
+            res = eda.jlc_auto(project, yes=getattr(args, "yes", False),
+                               layout=not getattr(args, "no_layout", False),
+                               route=not getattr(args, "no_route", False))
+        elif action == "workflow":
+            res = eda.workflow(project, mode=getattr(args, "mode", "both") or "both",
+                               yes=getattr(args, "yes", False),
+                               name=getattr(args, "name", "") or "",
                                launch_eda=getattr(args, "launch_eda", False))
         elif action == "import-board":
             res = eda.import_board(project, yes=getattr(args, "yes", False),
@@ -1242,8 +1252,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("eda", help="嘉立创EDA 读写：状态/工程/原理图/导入/截图")
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "ensure", "project", "schematic", "draw-pcb", "import", "import-board",
-                            "shot", "extensions", "extension", "cleanup", "invoke"])
+                   choices=["status", "ensure", "project", "schematic", "draw-pcb", "jlc-auto", "workflow",
+                            "import", "import-board", "shot", "extensions", "extension", "cleanup", "invoke"])
     p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
     p.add_argument("--yes", action="store_true", help="真正写入（默认 dry-run）")
     p.add_argument("--file", default="", help="import 的 KiCad 工程 zip")
@@ -1259,6 +1269,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--api", default="", help="invoke 的扩展 API 名")
     p.add_argument("--args", default="[]", help="invoke 参数 JSON 数组")
     p.add_argument("--schematic", default="", help="draw-pcb 绑定的 JLC 原理图 UUID")
+    p.add_argument("--mode", default="both", choices=["schematic", "pcb", "both"],
+                   help="workflow 组合模式")
+    p.add_argument("--no-layout", action="store_true", help="jlc-auto 跳过自动布局")
+    p.add_argument("--no-route", action="store_true", help="jlc-auto 跳过自动布线")
+    p.add_argument("--reuse-current", action="store_true",
+                   help="schematic 复用当前 JLC 工程，不新建工程")
     p.set_defaults(func=cmd_eda)
 
     p = sub.add_parser("team", help="多子智能体规划/评审：plan/status/merge")

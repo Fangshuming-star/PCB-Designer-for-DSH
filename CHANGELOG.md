@@ -16,7 +16,13 @@ All notable changes to this plugin are documented here. The format follows
 - `pcb_eda action=draw-pcb`：在当前 JLC 工程内 `dmt_Pcb.createPcb` → 打开 PCB →
   `pcb_Document.importChanges` 取原理图器件/网表 → `pcb_PrimitiveComponent.modify` 改坐标 →
   直接画板框/走线/过孔 → `pcb_Document.save`。**不再以 KiCad 导入为主流程。**
-- `pcb_eda action=import-board` 降级为旧版兜底；用户明确“直接在嘉立创画”时禁止使用。
+- `pcb_eda action=jlc-auto`：在 JLC 当前 PCB 上 `pcb_Document.autoLayout()` +
+  `autoRouting({cornerStyle: 0})`（45°），最后 `save`；本地 A* 降为断网/校验兜底。
+- `pcb_eda action=workflow mode=schematic|pcb|both`：面板组合按钮，分别只画原理图、只画 PCB、
+  两者一起，全部写当前 JLC 工程；`schematic` 支持 `reuse_current`，不再每次新建工程。
+- 面板新增“只原理图 / 只 PCB / 原理图+PCB”和“JLC 自动布局/45°布线”按钮；本地
+  `pcb_place/pcb_route` 保留为兜底。
+- 测试：Python **176 项**；21 个工具。
 - 控制面板新增：嘉立创联调卡（状态/工程/图页/扩展）、任务树（P0–P9 门控 / 规划审查 /
   独立评审 / 证据）、工程规范审计、器件明细表、布线结果页。
 - `team.plan`/`team.status` 输出结构化 `tree`；面板按树展开，不再只有扁平任务列表。

@@ -52,6 +52,10 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
    再按 board.json 直接改坐标、画板框、走线、过孔（JLC 原生 PCB 图元，不走 KiCad 导入）。
 4. `pcb_eda action=shot` 截图；用户在 JLC 里看/改，改完再 `project` 读回。
 5. **禁止**把 `import-board` 当主流程；它只是旧版兜底，不是“在嘉立创里画”。
+6. **布局/布线也在 JLC**：`pcb_eda action=jlc-auto yes=true` → `pcb_Document.autoLayout()` +
+   `autoRouting({cornerStyle: DEGREE_45})`；本地 `pcb_place/pcb_route` 只做校验/断网兜底。
+7. **组合模式**：`pcb_eda action=workflow mode=schematic|pcb|both`；面板同一组按钮。
+   只原理图、只 PCB、原理图+PCB 三种都写当前 JLC 工程，不新建测试工程。
 
 ### 0.0.3 嘉立创扩展适配
 
