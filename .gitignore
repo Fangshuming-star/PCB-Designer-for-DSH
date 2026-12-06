@@ -16,3 +16,6 @@ coverage/
 # 本地产物（demo 会在运行时生成）
 examples/
 .plugin-demo/
+
+# 本地测试日志
+_*.log
