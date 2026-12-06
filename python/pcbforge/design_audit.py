@@ -198,6 +198,26 @@ def _check_power_vias(board: Board) -> dict:
             "evidence": "board.json vias drill/net"}
 
 
+def _check_gnd_pour(board: Board) -> dict:
+    """GND 铺铜是硬要求；没有 GND zone 不能靠“DRC error=0”混过去。"""
+    try:
+        pads = board.pads_of("GND")
+    except Exception:  # noqa: BLE001
+        pads = []
+    if not pads:
+        return {"id": "gnd_pour", "severity": "info", "ok": True,
+                "msg": "无 GND 焊盘，跳过铺铜检查"}
+    zones = [z for z in board.zones
+             if str(z.net).upper().startswith(("GND", "AGND", "PGND", "DGND"))
+             and z.kind in ("pour", "solid")]
+    ok = bool(zones)
+    return {"id": "gnd_pour", "severity": "error" if not ok else "info", "ok": ok,
+            "msg": ("GND 铺铜已存在" if ok else
+                    f"GND 有 {len(pads)} 个焊盘，但没有 GND 铺铜 zone；"
+                    "P8 不允许用“DRC 0 error”放行"),
+            "evidence": "board.json zones / GND pads"}
+
+
 def _check_thermal(board: Board) -> dict:
     hot = [f for f in board.footprints
            if re.match(r"^(U1|U2|Q\d|L\d|D\d)", f.ref, re.I)]
@@ -268,7 +288,7 @@ def _check_repair_clearance(board: Board) -> dict:
 
 CHECKS = [
     _check_passives, _check_connector_sides, _check_debug, _check_rounded,
-    _check_analog_power, _check_power_loop, _check_power_vias, _check_thermal,
+    _check_analog_power, _check_power_loop, _check_power_vias, _check_thermal, _check_gnd_pour,
     _check_symmetry, _check_repair_clearance,
 ]
 

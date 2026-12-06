@@ -484,9 +484,176 @@ window.__ModuleLoader__.load({
           h(Svg, { html: state.graphs?.priority?.svg })))
     }
 
+    function StatusDot({ status }) {
+      const color = C[status] || C.pending
+      return h('span', { style: { width: 8, height: 8, borderRadius: 999, background: color, display: 'inline-block', flex: '0 0 auto' } })
+    }
+
+    function TaskNode({ node, depth = 0 }) {
+      if (!node) return null
+      const kids = node.children || []
+      const color = C[node.status] || C.pending
+      return h('div', { style: { marginLeft: Math.min(depth, 6) * 12, borderLeft: depth ? '1px solid #2d2d2d' : 'none', paddingLeft: depth ? 8 : 0 } },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0' } },
+          h(StatusDot, { status: node.status }),
+          h('div', { style: { minWidth: 0, flex: 1 } },
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+              h('b', { style: { fontSize: 11.5 } }, node.title || node.id),
+              h('span', { style: { ...S.mono, color } }, node.status || 'pending'),
+              node.kind ? h('span', { style: { ...S.chip, padding: '0 6px', opacity: 0.8 } }, node.kind) : null),
+            node.detail ? h('div', { style: { ...S.muted, fontSize: 10.5, marginTop: 1 } }, String(node.detail).slice(0, 180)) : null)),
+        kids.length ? h('div', { style: { marginTop: 1 } }, kids.map((k) => h(TaskNode, { key: k.id || k.title, node: k, depth: depth + 1 }))) : null)
+    }
+
+    function JlcCard({ jlc, p }) {
+      const st = jlc?.status || {}
+      const ext = jlc?.extensions || {}
+      const bridge = st.bridge || {}
+      const project = st.project || {}
+      const known = ext.known || []
+      const installed = ext.installed_extensions || []
+      const callable = known.filter((x) => x.callable)
+      const pages = project.pages || project.schematic_pages || []
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT },
+          h('span', null, '嘉立创 EDA 联调'),
+          h('span', { style: { ...S.chip, color: st.ready ? C.pass : C.blocked } },
+            st.ready ? '已连接' : '未检测/未连接')),
+        h('div', { style: S.row },
+          h('span', { style: S.mono }, `backend=${st.backend || st.eda_backend || 'auto'}`),
+          h('span', { style: S.mono }, `port=${bridge.port || '—'}`),
+          h('span', { style: S.mono }, `EDA=${bridge.edaConnected ? 'yes' : 'no'} / ${bridge.edaWindowCount ?? 0} 窗口`),
+          h('span', { style: S.mono }, `更新=${st._at || '—'}`)),
+        project.friendlyName || project.name
+          ? h('div', { style: S.row },
+              h('span', { style: { ...S.chip, color: C.run } }, `工程：${project.friendlyName || project.name}`),
+              pages.length ? h('span', { style: S.muted }, `${pages.length} 个图页`) : null)
+          : h('div', { style: S.muted }, '还没有缓存 EDA 工程状态；点“检测 JLC”。'),
+        h('div', { style: S.row },
+          h('span', { style: { ...S.chip, color: installed.length ? C.pass : C.pending } }, `扩展已装 ${installed.length}`),
+          h('span', { style: { ...S.chip, color: callable.length ? C.pass : C.blocked } }, `可直接调用 ${callable.length}`),
+          h('span', { style: S.muted }, 'EDA Agent / 橡皮筋 / 原理图助手 / 电子工具箱 / API Gateway')),
+        h('div', { style: S.row },
+          h('button', { style: S.btnPri, onClick: () => void p.run('eda-status'), disabled: !!p.busy }, '检测 JLC'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-extensions'), disabled: !!p.busy }, '扩展能力'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-shot'), disabled: !!p.busy }, '截 JLC 画布'),
+          st.error ? h('span', { style: { ...S.muted, color: C.blocked } }, st.error) : null))
+    }
+
+    function DesignAudit({ audit }) {
+      if (!audit) return h('div', { style: S.sec }, h('div', { style: S.secT }, '工程规范'), h('div', { style: S.muted }, '还没跑 pcb_drc / pcb_place；先跑一次生成 checks/design.json。'))
+      const rows = audit.checks || []
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT },
+          h('span', null, '工程规范审计'),
+          h('span', { style: { ...S.chip, color: audit.counts?.error ? C.fail : (audit.counts?.warn ? C.blocked : C.pass) } },
+            `${audit.counts?.error || 0} error / ${audit.counts?.warn || 0} warn`)),
+        rows.map((c) => h('div', { key: c.id, style: { ...S.item, borderLeftColor: c.ok ? C.pass : (c.severity === 'error' ? C.fail : C.blocked) } },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+            h('b', { style: { fontSize: 11 } }, c.id),
+            h('span', { style: { ...S.mono, color: c.ok ? C.pass : (c.severity === 'error' ? C.fail : C.blocked) } }, c.severity),
+            h('span', { style: { ...S.muted, fontSize: 10.5 } }, c.msg)),
+          c.evidence ? h('div', { style: S.mono }, c.evidence) : null)))
+    }
+
+    function ExtensionsCard({ jlc }) {
+      const ext = jlc?.extensions || {}
+      const installed = ext.installed_extensions || []
+      const known = ext.known || []
+      if (!installed.length && !known.length) {
+        return h('div', { style: S.sec }, h('div', { style: S.secT }, '嘉立创扩展'),
+          h('div', { style: S.muted }, '还没有扩展缓存；点上面“扩展能力”。'))
+      }
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT }, '已安装扩展 / external API'),
+        h('table', { style: S.table },
+          h('thead', null, h('tr', null, ['扩展', '版本', '启用', '可调用', '菜单'].map((x) => h('th', { key: x, style: S.th }, x)))),
+          h('tbody', null, installed.map((it) => {
+            const k = known.find((x) => (x.installed || []).some((y) => y.uuid === it.uuid))
+            const menus = (it.menus || []).map((m) => `${m.title}→${(m.items || []).map((i) => i.title).join('/')}`).slice(0, 2).join('；')
+            return h('tr', { key: it.uuid },
+              h('td', { style: S.td }, it.displayName || it.name),
+              h('td', { style: { ...S.td, ...S.mono } }, it.version || ''),
+              h('td', { style: S.td }, it.enabled === false ? '否' : '是'),
+              h('td', { style: { ...S.td, color: k?.callable ? C.pass : C.blocked } }, k?.callable ? 'yes' : 'UI-only'),
+              h('td', { style: { ...S.td, ...S.mono } }, menus || '—'))
+          }))),
+        h('div', { style: S.muted }, 'external 为空时只能按菜单手动操作；插件不伪造调用。'))
+    }
+
+    function TeamPanel({ state, p }) {
+      const team = state.team || {}
+      const tree = team.tree
+      const tasks = team.tasks || []
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: S.sec },
+          h('div', { style: S.secT },
+            h('span', null, 'AI 任务树'),
+            h('div', { style: S.row },
+              h('span', { style: { ...S.chip, color: team.merged?.ok ? C.pass : C.blocked } },
+                `评审 ${team.merged?.ok ? 'pass' : '未通过/未合并'}`),
+              h('button', { style: S.btn, onClick: () => void p.run('team-status'), disabled: !!p.busy }, '刷新任务树'))),
+          tree ? h(TaskNode, { node: tree }) : h('div', { style: S.muted }, '还没有任务树；先在对话里跑 pcb_team action=plan。')),
+        h('div', { style: S.sec },
+          h('div', { style: S.secT }, `子任务 ${tasks.length}`),
+          h('div', { style: S.muted }, '规划审查：requirements / layout / routing / datasheet；独立评审：pcb / manufacturing / project。'),
+          tasks.slice(0, 20).map((t) => h('div', { key: t.name, style: S.item },
+            h('div', { style: S.row }, h('b', null, t.title || t.name), h('span', { style: S.mono }, t.kind), h('span', { style: S.mono }, t.role)),
+            h('div', { style: S.mono }, t.output || '')))))
+    }
+
+    function PartsTable({ rows }) {
+      const [q, setQ] = useState('')
+      const all = rows || []
+      const hit = all.filter((f) => !q || `${f.ref} ${f.value || ''} ${f.footprint || ''} ${f.mpn || ''}`.toLowerCase().includes(q.toLowerCase()))
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT },
+          h('span', null, `器件明细 ${hit.length}/${all.length}`),
+          h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索位号/值/封装/MPN',
+            style: { background: '#101010', color: 'inherit', border: '1px solid #333', borderRadius: 6, padding: '3px 7px', fontSize: 11, width: 190 } })),
+        h('div', { style: { maxHeight: 430, overflow: 'auto' } },
+          h('table', { style: S.table },
+            h('thead', null, h('tr', null, ['位号', '值', '封装', 'MPN', 'X', 'Y', '角度', '锁'].map((x) => h('th', { key: x, style: S.th }, x)))),
+            h('tbody', null, hit.slice(0, 220).map((f) => h('tr', { key: f.ref },
+              h('td', { style: { ...S.td, ...S.mono } }, f.ref),
+              h('td', { style: S.td }, f.value || ''),
+              h('td', { style: { ...S.td, ...S.mono } }, f.footprint || ''),
+              h('td', { style: { ...S.td, ...S.mono } }, f.mpn || ''),
+              h('td', { style: { ...S.td, ...S.mono } }, f.x ?? ''),
+              h('td', { style: { ...S.td, ...S.mono } }, f.y ?? ''),
+              h('td', { style: { ...S.td, ...S.mono } }, f.angle ?? ''),
+              h('td', { style: { ...S.td, color: f.locked ? C.blocked : C.muted } }, f.locked ? '锁' : '')))))))
+    }
+
+    function RoutePanel({ state, p }) {
+      const r = state.route_last || {}
+      const pr = state.route_progress || {}
+      const failed = r.failed_nets || r.failed || []
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(Progress, { state, p }),
+        h('div', { style: S.sec },
+          h('div', { style: S.secT }, '布线结果'),
+          h('div', { style: S.row },
+            h('span', { style: S.chip }, `网络 ${r.nets_routed ?? 0}/${r.nets_total ?? '?'}`),
+            h('span', { style: S.chip }, `过孔 ${r.vias ?? 0}`),
+            h('span', { style: S.chip }, `线长 ${Math.round(r.total_length_mm ?? 0)} mm`),
+            h('span', { style: S.chip }, `phase=${r.phase || pr.phase || '—'}`),
+            h('span', { style: S.chip }, `ok=${String(r.ok)}`)),
+          failed.length ? h('div', { style: { color: C.fail } }, `失败/未布网络：${failed.slice(0, 30).join('、')}${failed.length > 30 ? '…' : ''}`)
+            : h('div', { style: { color: C.pass } }, '没有失败网络记录')),
+        h('div', { style: S.sec },
+          h('div', { style: S.secT }, '重跑'),
+          h('div', { style: S.row },
+            h('button', { style: S.btnPri, onClick: () => void p.run('route'), disabled: !!p.busy }, '从头布线'),
+            h('button', { style: S.btn, onClick: () => void p.run('route', { resume: true }), disabled: !!p.busy }, '续跑'),
+            h('button', { style: S.btn, onClick: () => void p.run('pour'), disabled: !!p.busy }, 'GND 铺铜'),
+            h('span', { style: S.muted }, '失败网络不留孤儿铜；旧铜已由后端清理'))))
+    }
+
     function Tabs({ tab, setTab, counts }) {
       const items = [
-        ['overview', `总览`], ['network', `网络拓扑`], ['relations', `关系`],
+        ['overview', `总览`], ['jlc', '嘉立创'], ['team', '任务树'], ['parts', '器件'],
+        ['network', `网络拓扑`], ['relations', `关系`], ['route', '布线'],
         ['drc', `DRC 热力${counts.drc ? ` ${counts.drc}` : ''}`],
         ['policy', '布线策略'], ['actions', 'AI 动作'],
       ]
@@ -528,9 +695,22 @@ window.__ModuleLoader__.load({
             h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
           h(BoardView, { state: s, p }),
           h(Metrics, { stats: s.stats, drc: s.drc, route: s.route_last }),
+          h(JlcCard, { jlc: s.jlc, p }),
+          h(DesignAudit, { audit: s.design_audit }),
           h(LayoutAudit, { audit: s.layout_audit, p }),
           h('div', { style: S.sec }, h('div', { style: S.secT }, 'P0–P9 门控'), h(Gates, { gates: s.gates })),
           h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Svg, { html: s.graphs?.gates?.svg }))) : null,
+        tab === 'jlc' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h(JlcCard, { jlc: s.jlc, p }),
+          h(ExtensionsCard, { jlc: s.jlc }),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT }, 'EDA 能力 / 下一跳'),
+            h('pre', { style: { ...S.mono, whiteSpace: 'pre-wrap', margin: 0 } },
+              JSON.stringify({ capabilities: s.jlc?.status?.capabilities, next: s.jlc?.status?.next,
+                unsupported: s.jlc?.status?.unsupported }, null, 2).slice(0, 4000)))) : null,
+        tab === 'team' ? h(TeamPanel, { state: s, p }) : null,
+        tab === 'parts' ? h(PartsTable, { rows: s.footprints }) : null,
+        tab === 'route' ? h(RoutePanel, { state: s, p }) : null,
         tab === 'network' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
           h('div', { style: S.sec }, h('div', { style: S.secT }, '网络拓扑 · 板级空间视图'), h(Svg, { html: s.graphs?.topology?.svg })),
           h('div', { style: S.sec }, h('div', { style: S.secT }, '网络优先级'), h(Svg, { html: s.graphs?.priority?.svg })),

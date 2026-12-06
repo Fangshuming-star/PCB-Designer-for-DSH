@@ -4,6 +4,25 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] — 2026-12-06
+
+### Added — 嘉立创扩展生态接入
+- `pcb_eda action=extensions`：读取 `external` API + EDA 本地 `extensionsIndex`，列出
+  EDA Agent Connector / 橡皮筋布线器 / 原理图助手 / 电子工具箱 / Run API Gateway 的版本、启用状态、菜单路径。
+- `pcb_eda action=extension name=...`：返回某扩展的可调用性/UI 菜单；没有 external API 时明确
+  `callable=false`，不伪造程序化调用。
+- `pcb_eda action=invoke namespace=... api=...`：只调用扩展已注册的 external API，默认 dry-run。
+- `pcb_eda action=cleanup`：只列/删 `PCBForge-*` 测试工程，默认 dry-run。
+- `pcb_eda action=import-board`：本地 board.json → KiCad PCB zip → JLC PCB 编辑器；原理图
+  `schematic` + PCB `import-board` 都在 JLC 里收口，本地引擎退为规划/校验。
+- 控制面板新增：嘉立创联调卡（状态/工程/图页/扩展）、任务树（P0–P9 门控 / 规划审查 /
+  独立评审 / 证据）、工程规范审计、器件明细表、布线结果页。
+- `team.plan`/`team.status` 输出结构化 `tree`；面板按树展开，不再只有扁平任务列表。
+- `PCB_FORGE_EDA_BACKEND=auto|jlc|none` 与 SKILL 规则：不自动绑定嘉立创；外部 EDA 走 KiCad/Gerber。
+- 实测 EDA V3.2.186 已装 9 个扩展，但 `external` 为空：橡皮筋/原理图助手/电子工具箱/
+  EDA Agent Connector 只能按菜单手动操作；升级到支持 external API 的版本后自动可用。
+- 测试：Python **175 项**；21 个工具。
+
 ## [1.5.1] — 2026-12-06
 
 ### Added — 工程规范检查（用户实战清单）
@@ -16,7 +35,7 @@ All notable changes to this plugin are documented here. The format follows
   阻容同向、45° 走线、过孔载流、标准封装优先、调试/测试点、圆角板框、对称布局。
 - 新增 `pcb_edit`：人工 move/rotate/lock/unlock/list，移动后清旧铜并做板内/重叠复核；
   先 `pcb_place` 出草稿，再手动挪关键器件/接口，`pcb_render` 确认后 `pcb_route`。
-- 测试：Python **172 项**；21 个工具。
+- 测试：Python **175 项**；21 个工具。
 
 ## [1.5.0] — 2026-12-06
 

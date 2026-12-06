@@ -16,7 +16,7 @@ from typing import Any
 
 from . import (design_audit, dfm, drc, edit as edit_mod, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
                netlist, place, policy, pour, render, report, review, route, rules, stackup,
-               util, yamlish)
+               team as team_mod, util, yamlish)
 from .project import PHASES, Project, create_project
 from .rulebook import get_rulebook
 
@@ -771,6 +771,8 @@ def cmd_panel(args) -> int:
             for f in sorted(board.footprints, key=lambda x: x.ref):
                 bb = f.courtyard_bbox()
                 fps.append({"ref": f.ref, "value": getattr(f, "value", ""), "fp": f.fp,
+                            "footprint": f.fp, "mpn": getattr(f, "mpn", ""),
+                            "locked": bool(getattr(f, "locked", False)),
                             "x": round(f.x, 3), "y": round(f.y, 3), "angle": f.angle,
                             "side": getattr(f, "side", "top"),
                             "w": round(bb.w, 2), "h": round(bb.h, 2)})
@@ -861,9 +863,22 @@ def cmd_panel(args) -> int:
             eng_audit = design_audit.design_audit(board)
         except Exception:  # noqa: BLE001
             eng_audit = None
+    team_plan = p.read_json("checks/team-plan.json", None) or {}
+    team_critics = (p.read_json("reviews/team-plan.json", None) or {}).get("critics") or {}
+    team_merged = p.read_json("reviews/merged.json", None)
+    try:
+        task_tree = team_mod.build_tree(p, team_plan, team_critics, team_merged)
+    except Exception as e:  # noqa: BLE001
+        task_tree = {"id": "project", "title": p.name, "status": "pending",
+                     "detail": f"任务树不可用：{e}", "children": []}
+    jlc_status = p.read_json("checks/eda-status.json", None)
+    jlc_ext = p.read_json("checks/eda-extensions.json", None)
     result = {
         "ok": True, "project": p.name, "root": p.root, "phase": p.phase,
         "eda_backend": os.environ.get("PCB_FORGE_EDA_BACKEND", "auto"),
+        "jlc": {"status": jlc_status, "extensions": jlc_ext},
+        "team": {"tree": task_tree, "tasks": team_plan.get("tasks") or [],
+                 "critics": team_critics, "merged": team_merged},
         "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
         "size_source": size_source,
         "outline": [[round(x, 3), round(y, 3)] for x, y in (board.outline if board else [])],
@@ -975,18 +990,47 @@ def cmd_eda(args) -> int:
                                 stub=getattr(args, "stub", 1),
                                 max_components=getattr(args, "max_components", 0) or 0,
                                 launch_eda=getattr(args, "launch_eda", False))
+        elif action == "import-board":
+            res = eda.import_board(project, yes=getattr(args, "yes", False),
+                                   name=getattr(args, "name", "") or "",
+                                   launch_eda=getattr(args, "launch_eda", False))
         elif action == "import":
             res = eda.import_project(project, file=getattr(args, "file", "") or "",
                                      yes=getattr(args, "yes", False),
                                      name=getattr(args, "name", "") or "",
                                      file_type=getattr(args, "type", "KiCad") or "KiCad",
                                      launch_eda=getattr(args, "launch_eda", False))
+        elif action == "extensions":
+            res = eda.extensions(project)
+        elif action == "extension":
+            res = eda.extension_info(project, name=getattr(args, "name", "") or "")
+        elif action == "cleanup":
+            res = eda.cleanup_test_projects(yes=getattr(args, "yes", False))
+        elif action == "invoke":
+            res = eda.invoke_external(
+                getattr(args, "namespace", "") or "",
+                getattr(args, "api", "") or "",
+                json.loads(getattr(args, "args", "") or "[]"),
+                yes=getattr(args, "yes", False))
         elif action == "shot":
             res = eda.shot(project, name=getattr(args, "name", "") or "")
         else:
             res = {"ok": False, "error": f"未知 eda 动作：{action}"}
     except Exception as e:  # noqa: BLE001  工具入口不能把异常抛给会话
         res = {"ok": False, "error": f"eda {action} 异常：{e}"}
+    # 面板不直接打桥；工具跑完把只读状态缓存到 checks/，面板读缓存即可
+    cache = {"status": "eda-status.json", "extensions": "eda-extensions.json",
+             "project": "eda-project.json"}.get(action)
+    if cache and project and os.path.isdir(project):
+        try:
+            check_dir = os.path.join(project, "checks")
+            os.makedirs(check_dir, exist_ok=True)
+            payload = dict(res)
+            payload["_at"] = util.now_iso()
+            util.write_json(os.path.join(check_dir, cache), payload)
+            res["saved"] = f"checks/{cache}"
+        except Exception as e:  # noqa: BLE001
+            res["cache_error"] = str(e)
     _out(res)
     return 0 if res.get("ok") else 1
 
@@ -1194,7 +1238,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("eda", help="嘉立创EDA 读写：状态/工程/原理图/导入/截图")
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "ensure", "project", "schematic", "import", "shot"])
+                   choices=["status", "ensure", "project", "schematic", "import", "import-board",
+                            "shot", "extensions", "extension", "cleanup", "invoke"])
     p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
     p.add_argument("--yes", action="store_true", help="真正写入（默认 dry-run）")
     p.add_argument("--file", default="", help="import 的 KiCad 工程 zip")
@@ -1206,6 +1251,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="只落前 N 个器件（0=全部）")
     p.add_argument("--launch-eda", dest="launch_eda", action="store_true",
                    help="EDA 未启动时尝试自动启动")
+    p.add_argument("--namespace", default="", help="invoke 的扩展 namespace")
+    p.add_argument("--api", default="", help="invoke 的扩展 API 名")
+    p.add_argument("--args", default="[]", help="invoke 参数 JSON 数组")
     p.set_defaults(func=cmd_eda)
 
     p = sub.add_parser("team", help="多子智能体规划/评审：plan/status/merge")

@@ -46,6 +46,19 @@ class TestDesignAudit(unittest.TestCase):
         self.assertFalse(ids["power_via_current"]["ok"])  # 5V 过孔 drill 0.3
         self.assertIn("symmetric_layout", ids)
 
+    def test_gnd_pour_required(self):
+        b = make_board()
+        b.fp("U4").pads = {"1": "GND"}
+        a = design_audit.design_audit(b)
+        g = next(c for c in a["checks"] if c["id"] == "gnd_pour")
+        self.assertFalse(g["ok"])
+        self.assertEqual(g["severity"], "error")
+        b.zones.append(model.Zone("GND", "F.Cu", kind="pour",
+                                  points=[(1, 1), (19, 1), (19, 19), (1, 19)]))
+        a = design_audit.design_audit(b)
+        g = next(c for c in a["checks"] if c["id"] == "gnd_pour")
+        self.assertTrue(g["ok"])
+
     def test_skip_debug_without_mcu(self):
         b = model.Board(name="simple", stackup=model.Stackup.simple(2, 1.6),
                         outline=[(0, 0), (20, 0), (20, 20), (0, 20)])

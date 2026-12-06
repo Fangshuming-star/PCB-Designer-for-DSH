@@ -167,6 +167,97 @@ def _ensure_templates(p: Project) -> dict[str, str]:
     return created
 
 
+def _read_review(p: Project, role: str) -> dict:
+    return p.read_json(f"reviews/{role}.json", None) or {}
+
+
+def build_tree(p: Project, plan: dict | None = None, critics: dict | None = None,
+               merged: dict | None = None) -> dict:
+    """给面板/任务树用的结构化节点：项目 → 门控 / AI 规划 / AI 评审 / 证据。"""
+    plan = plan if plan is not None else (p.read_json("checks/team-plan.json", None) or {})
+    critics = critics if critics is not None else (p.read_json("reviews/team-plan.json", None) or {}).get("critics") or {}
+    merged = merged if merged is not None else (p.read_json("reviews/merged.json", None) or {})
+    runtime = p.read_json("reviews/team-status.json", None) or {}
+    runtime_roles = runtime.get("roles") or {}
+    gates = plan.get("gates") or _gates(p)
+    gate_nodes = []
+    for phase in ("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"):
+        g = gates.get(phase) or {}
+        gate_nodes.append({
+            "id": phase, "kind": "gate", "title": phase,
+            "status": g.get("status") or "pending",
+            "detail": g.get("msg") or "",
+            "children": [{"id": f"{phase}:{c.get('id')}", "kind": "check",
+                          "title": str(c.get("id")), "status": "pass" if c.get("ok") else "fail",
+                          "detail": c.get("msg") or ""}
+                         for c in (g.get("checks") or [])],
+        })
+    plan_nodes = []
+    for role, meta in CRITICS.items():
+        c = critics.get(role) or {}
+        verdict = c.get("verdict") or "pending"
+        live = runtime_roles.get(role)
+        plan_nodes.append({
+            "id": f"critic:{role}", "kind": "critic", "title": meta["title"],
+            "status": ("run" if live == "running" else live) if live in ("running", "pass", "fail") else
+                      ("pass" if verdict == "pass" else ("fail" if verdict == "fail" else "pending")),
+            "detail": c.get("summary") or "", "children": [
+                {"id": f"critic:{role}:{i}", "kind": "finding",
+                 "title": str(f.get("id") or f.get("msg"))[:80],
+                 "status": "fail" if f.get("severity") == "error" else "warn",
+                 "detail": f.get("msg") or ""}
+                for i, f in enumerate((c.get("findings") or [])[:20])],
+        })
+    review_nodes = []
+    for role, meta in ROLES.items():
+        rv = _read_review(p, role)
+        verdict = rv.get("verdict") or "pending"
+        live = runtime_roles.get(role)
+        review_nodes.append({
+            "id": f"review:{role}", "kind": "reviewer", "title": meta["title"],
+            "status": ("run" if live == "running" else live) if live in ("running", "pass", "fail") else
+                      ("pass" if verdict == "pass" else ("fail" if verdict == "fail" else "pending")),
+            "detail": rv.get("summary") or ("reviewer=" + str(rv.get("reviewer") or "unassigned")),
+            "children": [{"id": f"review:{role}:{it.get('id')}", "kind": "item",
+                          "title": str(it.get("title") or it.get("id")),
+                          "status": "pass" if it.get("verdict") == "pass" else
+                                    ("fail" if it.get("verdict") == "fail" else "pending"),
+                          "detail": it.get("evidence") or ""}
+                         for it in (rv.get("items") or [])],
+        })
+    errors = plan.get("errors") or []
+    root_status = "fail" if errors or merged.get("ok") is False else (
+        "pass" if plan.get("ok") and merged.get("ok") else "pending")
+    return {
+        "id": "project", "kind": "project", "title": p.name,
+        "status": root_status,
+        "detail": f"{p.phase} · {len(errors)} 阻塞项 · {len(plan.get('tasks') or [])} 个子任务",
+        "children": [
+            {"id": "gates", "kind": "group", "title": "P0–P9 门控",
+             "status": "fail" if any(x["status"] in ("fail", "blocked") for x in gate_nodes) else "pending",
+             "children": gate_nodes},
+            {"id": "planning", "kind": "group", "title": "AI 规划审查",
+             "status": "fail" if any(x["status"] == "fail" for x in plan_nodes) else "pending",
+             "children": plan_nodes},
+            {"id": "reviews", "kind": "group", "title": "AI 独立评审",
+             "status": "fail" if any(x["status"] == "fail" for x in review_nodes) else (
+                 "pass" if all(x["status"] == "pass" for x in review_nodes) else "pending"),
+             "children": review_nodes},
+            {"id": "evidence", "kind": "group", "title": "证据文件", "status": "pending",
+             "children": [
+                 {"id": "ev:place", "kind": "file", "title": "checks/place.json",
+                  "status": "pass" if p.read_json("checks/place.json", None) else "pending"},
+                 {"id": "ev:drc", "kind": "file", "title": "checks/drc.json",
+                  "status": "pass" if p.read_json("checks/drc.json", None) else "pending"},
+                 {"id": "ev:design", "kind": "file", "title": "checks/design.json",
+                  "status": "pass" if p.read_json("checks/design.json", None) else "pending"},
+                 {"id": "ev:route", "kind": "file", "title": "checks/route.json",
+                  "status": "pass" if (p.read_json("checks/route.json", None) or {}).get("ok") else "pending"},
+             ]},
+        ],
+    }
+
+
 def plan(project_dir: str | None, *, integrated: bool = False) -> dict:
     p = Project(project_dir)
     finds = _findings(p, integrated)
@@ -221,6 +312,7 @@ def plan(project_dir: str | None, *, integrated: bool = False) -> dict:
             "子智能体返回后调 pcb_team action=merge；三份评审必须不同 reviewer 且每项有证据。",
         ],
     }
+    result["tree"] = build_tree(p, result)
     util.write_json(p.path("checks", "team-plan.json"), result)
     p.journal("team_plan", {"ok": ok, "errors": len(errors),
                             "tasks": len(tasks), "integrated": integrated})
@@ -229,13 +321,16 @@ def plan(project_dir: str | None, *, integrated: bool = False) -> dict:
 
 def status(project_dir: str | None) -> dict:
     p = Project(project_dir)
+    plan = p.read_json("checks/team-plan.json", None)
+    merged = p.read_json("reviews/merged.json", None)
     return {
         "ok": True,
         "schema": SCHEMA,
         "project": p.name,
         "phase": p.phase,
-        "plan": p.read_json("checks/team-plan.json", None),
-        "merged": p.read_json("reviews/merged.json", None),
+        "plan": plan,
+        "merged": merged,
+        "tree": build_tree(p, plan, merged=merged),
         "reviews": {role: bool(p.read_json(f"reviews/{role}.json", None)) for role in ROLES},
     }
 

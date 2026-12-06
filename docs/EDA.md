@@ -294,3 +294,47 @@ python -m unittest discover -s tests     # 全量（当前 160+ 项）
 `pcb_gateway` 必须调 `bridge ensure`、`pcb_eda` 存在、CLI 位置参数顺序、计划生成
 （design.json / parts.csv / BOM / 分页）、dry-run 不执行写 JS、import dry-run/非 zip 拒绝、
 status/project/shot 的数据形状与空文档诊断。
+
+## JLC 主工作流：原理图 + PCB 都在嘉立创
+
+```text
+pcb_eda action=schematic yes=true     # 器件/网标/短线落到 JLC 原理图
+pcb_eda action=project                 # 读回图页/器件
+pcb_eda action=import-board yes=true  # 本地 board.json → KiCad PCB zip → JLC PCB
+pcb_eda action=shot                   # 截 JLC 画布
+```
+
+- `import-board` 生成 `checks/eda-board/<project>.kicad_pcb` 和 zip，走官方
+  `sys_FileManager.importProjectByProjectFile`；导入后完整 PCB 可在 JLC 中编辑。
+- 本地 `pcb_board/place/route/pour/drc` 是**规划与校验**，不是最终画布；最终以 JLC 为准。
+- 默认 dry-run；`yes=true` 才写 JLC。测试工程用 `pcb_eda action=cleanup` 清掉。
+
+## 嘉立创扩展生态（EDA Agent Connector / 橡皮筋 / 原理图助手 / 电子工具箱）
+
+插件不假设“装了扩展就能 API 调用”，分三层：
+
+1. **直接 API**：扩展若注册 `external.<namespace>.<api>`，可：
+   ```text
+   pcb_eda action=extensions
+   pcb_eda action=invoke namespace=... api=... args=[...] yes=true
+   ```
+   默认 dry-run；只调用已注册的 namespace/api，不拼接任意 JS。
+2. **已安装但无 external API**：`pcb_eda action=extensions` 读取 EDA 本地
+   `extensionsIndex`（IndexedDB），返回扩展版本、启用状态、顶部菜单路径。
+   `pcb_eda action=extension name=rubberband` 会返回：
+   - `橡皮筋布线器 → 开始布线...`
+   - `原理图助手 → 查询选中器件`
+   - `电子工具箱 → 计算工具箱`
+   - `EDA Agent Connect → Reconnect / Stop`
+   这些只能按菜单路径在 EDA 里手动操作；**不会伪造程序化调用**。
+3. **Run API Gateway**：桥接本身（49620–49629）已由 `pcb_gateway` / `bridge ensure` 使用。
+
+当前实测（EDA V3.2.186）9 个扩展已装，`external` 命名空间为空，所以橡皮筋/原理图助手/
+电子工具箱/EDA Agent Connector 均为 `callable=false`，只能 UI 操作；这是版本限制，
+不是插件假装失败。升级到支持 external API 的 EDA 后，`extensions`/`invoke` 会自动可用。
+
+测试工程清理：
+```text
+pcb_eda action=cleanup            # 只列 PCBForge-* 测试工程
+pcb_eda action=cleanup yes=true   # 删除（只删前缀 PCBForge-，不碰用户工程）
+```

@@ -27,6 +27,7 @@ import base64
 import json
 import os
 import re
+import socket
 import time
 import zipfile
 
@@ -1463,6 +1464,37 @@ def _unsupported_from_caps(caps: dict | None = None) -> list[str]:
 # --------------------------------------------------------------------------- #
 # KiCad 工程导入 / 截图
 # --------------------------------------------------------------------------- #
+def import_board(project_dir: str | None, *, yes: bool = False, name: str = "",
+                 launch_eda: bool = False) -> dict:
+    """把本地 board.json 导成 KiCad PCB zip，再导入嘉立创 EDA 的 PCB 编辑器。
+
+    这是“在嘉立创里画 PCB”的落板路径：本地引擎负责布局/布线/DRC，
+    JLC 里拿到可编辑的 PCB，后续在 JLC 中检查、微调、出图。
+    """
+    from . import emit_kicad, footprints
+    from .project import Project
+    p = Project(project_dir)
+    lib = footprints.builtin()
+    lib.load_dir(p.path("footprints"))
+    b = p.read_board(lib)
+    if b is None:
+        return {"ok": False, "error": "缺 board.json，先跑 pcb_board/pcb_place"}
+    out_dir = p.path("checks", "eda-board")
+    os.makedirs(out_dir, exist_ok=True)
+    pcb_path = os.path.join(out_dir, f"{p.name}.kicad_pcb")
+    emit_kicad.write_kicad(b, pcb_path)
+    zip_path = os.path.join(out_dir, f"{p.name}-kicad.zip")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(pcb_path, os.path.basename(pcb_path))
+    res = import_project(project_dir, file=zip_path, yes=yes,
+                         name=(name or f"PCBForge-{p.name}-PCB")[:80],
+                         file_type="KiCad", launch_eda=launch_eda)
+    res.setdefault("board_export", {"kicad_pcb": pcb_path, "zip": zip_path})
+    res["note"] = ("已把完整 PCB（器件/走线/过孔/板框）导入 JLC；"
+                   "后续可在 JLC 中检查、微调、DRC 出图")
+    return res
+
+
 def import_project(project_dir: str | None, *, file: str, yes: bool = False,
                    name: str = "", file_type: str = "KiCad",
                    launch_eda: bool = False) -> dict:
@@ -1611,3 +1643,166 @@ def shot(project_dir: str | None = None, *, name: str = "") -> dict:
     valid = check_png(path)
     return {"ok": bool(valid.get("ok")), "path": path, "valid": valid,
             "currentDocument": doc, "bytes": os.path.getsize(path)}
+
+
+# --------------------------------------------------------------------------- #
+# 嘉立创扩展（EDA Agent Connector / 橡皮筋布线器 / 原理图助手 / 电子工具箱）
+# --------------------------------------------------------------------------- #
+KNOWN_EXTENSIONS = [
+    {"id": "eda-agent", "title": "EDA Agent Connector",
+     "match": ("easyeda-agent-connector", "eda agent connector", "easyeda-agent"), "mode": "external-api-or-daemon"},
+    {"id": "rubberband", "title": "橡皮筋布线器",
+     "match": ("rubberband", "橡皮筋"), "mode": "external-api-or-ui"},
+    {"id": "schematic-assistant", "title": "原理图助手",
+     "match": ("schematic-assistant", "原理图助手"), "mode": "ui-or-external-api"},
+    {"id": "electronic-toolbox", "title": "电子工具箱",
+     "match": ("electronic-toolbox", "电子工具箱"), "mode": "ui-or-external-api"},
+    {"id": "run-api-gateway", "title": "Run API Gateway",
+     "match": ("run-api-gateway", "run api gateway"), "mode": "bridge"},
+]
+
+
+def extensions(project_dir: str | None = None) -> dict:
+    """探测 EDA 已安装扩展 + external API（只读）。
+
+    两路证据：
+    1. `external` 注册表（扩展若注入 API，可直接 invoke）；
+    2. IndexedDB `extensionsIndex`（即使没有 external API，也能列出已装扩展和菜单路径）。
+    没有 external API 的扩展只给 UI 操作路径，不伪造调用。
+    """
+    apis = bridge.external_apis()
+    idx = bridge.extension_index()
+    if not apis.get("ok") and not idx.get("ok"):
+        return {"ok": False, "error": apis.get("error") or idx.get("error") or "扩展 API 不可用",
+                "next": apis.get("next") or ["先 pcb_gateway / bridge ensure"]}
+    raw = apis.get("result") or {}
+    namespaces = raw.get("namespaces") or {}
+    help_map = raw.get("help") or {}
+    items = (idx.get("result") or {}).get("items") or []
+    known = []
+    for ext in KNOWN_EXTENSIONS:
+        hits = []
+        for ns, apis_list in namespaces.items():
+            text = (ns + " " + " ".join(apis_list) + " " +
+                    json.dumps(help_map.get(ns + "." + a, ""), ensure_ascii=False)).lower()
+            if any(k in text for k in ext["match"]):
+                hits.append({"namespace": ns, "apis": apis_list})
+        installed = []
+        for it in items:
+            text = " ".join(str(it.get(k) or "") for k in
+                            ("name", "displayName")).lower()
+            if any(k in text for k in ext["match"]) or it.get("name") == ext["id"]:
+                installed.append({k: it.get(k) for k in
+                                  ("uuid", "name", "displayName", "version", "enabled",
+                                   "entry", "menus")})
+        extra = {}
+        if ext["id"] == "eda-agent":
+            extra = {"daemon_port": 60832, "daemon_running": _port_open(60832)}
+        known.append({**ext, "matched": hits, "installed": installed,
+                      "available": bool(hits) or bool(installed),
+                      "callable": bool(hits), **extra})
+    return {
+        "ok": True,
+        "available": bool(raw.get("available")) or bool(items),
+        "external_api_available": bool(raw.get("available")),
+        "namespaces": namespaces,
+        "help": help_map,
+        "installed_extensions": items,
+        "known": known,
+        "next": ["用 pcb_eda action=invoke namespace=... api=... args=[...] 调用已注册 external API",
+                 "installed 但 callable=false 的扩展只能在 EDA 头部菜单里手动打开；"
+                 "pcb_eda 会返回菜单路径，不伪造程序化调用"],
+    }
+
+def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def extension_info(project_dir: str | None = None, name: str = "") -> dict:
+    """查一个已装扩展的菜单路径/是否可程序化调用；不伪造调用。"""
+    data = extensions(project_dir)
+    if not data.get("ok"):
+        return data
+    key = (name or "").strip().lower()
+    for ext in data.get("known") or []:
+        if key and key not in (" ".join([ext["id"], ext["title"], ext.get("mode", "")]) +
+                                " ".join(str(x.get("name", "")) + " " + str(x.get("displayName", ""))
+                                         for x in ext.get("installed") or [])).lower():
+            continue
+        return {"ok": True, "extension": ext,
+                "callable": bool(ext.get("callable")),
+                "ui_path": [m for it in (ext.get("installed") or [])
+                            for m in (it.get("menus") or [])],
+                "next": (["用 pcb_eda action=invoke namespace=... api=... 调用"]
+                         if ext.get("callable") else
+                         ["该扩展没有注册 external API；只能在 EDA 顶部菜单按 ui_path 手动打开",
+                          "不要伪造程序化调用；需要自动化就改用有 external API 的扩展或本插件本地引擎"])}
+    return {"ok": False, "error": f"未找到扩展 {name}", "known": [k["id"] for k in data.get("known") or []]}
+
+
+def cleanup_test_projects(*, yes: bool = False, prefix: str = "PCBForge-") -> dict:
+    """列出/删除插件自动生成的测试工程（默认只列，yes 才删）。
+
+    只允许删除文件名以 prefix 开头的 .eprj2/.eprj3；不碰用户工程。
+    EDA 工程目录按环境变量 / 常见路径探测；删除失败明确返回原因。
+    """
+    roots = []
+    env = os.environ.get("PCB_FORGE_EDA_PROJECTS") or ""
+    if env:
+        roots = [env]
+    else:
+        home = os.path.expanduser("~")
+        roots = [
+            os.path.join(home, "Documents", "LCEDA-Pro", "projects"),
+            os.path.join(home, "Desktop", "LCEDA-Pro", "projects"),
+            "E:/嘉立创文件夹/Documents/LCEDA-Pro/projects",
+            "D:/嘉立创文件夹/Documents/LCEDA-Pro/projects",
+        ]
+    found = []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith(prefix):
+                continue
+            if not (name.endswith(".eprj2") or name.endswith(".eprj3")):
+                continue
+            path = os.path.join(root, name)
+            size = 0
+            try:
+                size = os.path.getsize(path) if os.path.isfile(path) else 0
+            except OSError:
+                pass
+            found.append({"name": name, "path": path, "bytes": size})
+    found.sort(key=lambda x: x["name"])
+    deleted, errors = [], []
+    if yes:
+        for item in found:
+            try:
+                if os.path.isdir(item["path"]):
+                    import shutil
+                    shutil.rmtree(item["path"])
+                else:
+                    os.remove(item["path"])
+                deleted.append(item["name"])
+            except OSError as e:
+                errors.append({"name": item["name"], "error": str(e)})
+    return {"ok": not errors, "prefix": prefix, "yes": yes,
+            "found": found, "deleted": deleted, "errors": errors,
+            "next": ([] if not found else
+                     (["已删除测试工程"] if yes else
+                      ["确认后加 yes 删除；只删 PCBForge-* 测试工程"]))}
+
+
+def invoke_external(namespace: str, api: str, args: list | None = None,
+                    yes: bool = False) -> dict:
+    res = bridge.call_external(namespace, api, args or [], yes=yes)
+    return res

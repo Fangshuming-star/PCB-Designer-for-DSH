@@ -534,6 +534,13 @@ def ensure(project: str | None = None, launch_eda: bool = False,
     返回真实状态，不抛异常：
       {ok, ready, bridge:{port,status,edaConnected,edaWindowCount}, next:[...]}
     """
+    backend = os.environ.get("PCB_FORGE_EDA_BACKEND", "auto").strip().lower()
+    if backend in ("none", "off", "disabled", "kicad", "altium"):
+        return {"ok": False, "ready": False, "bridge": bridge_dict(None),
+                "started": False, "server": None, "node": None, "log": None,
+                "error": f"PCB_FORGE_EDA_BACKEND={backend}：已禁用嘉立创 EDA 联调",
+                "next": ["需要嘉立创 EDA 时设 PCB_FORGE_EDA_BACKEND=auto 或 jlc",
+                         "本地布局/布线/KiCad/Gerber 导出不依赖 EDA"]}
     global _bridge_proc  # 保留句柄，避免子进程对象被回收
     wait = max(1.0, float(wait or 15.0))
     h = find_bridge()
@@ -744,3 +751,117 @@ def status(project: str | None = None) -> dict:
         "next": [] if b["edaConnected"] else next_steps(bridge_found=bool(h)),
         "hint": "自动启动：`python -m pcbforge bridge ensure`；只读检查：`python -m pcbforge eda status`",
     }
+
+
+# --------------------------------------------------------------------------- #
+# 嘉立创扩展注入的 external API（EDA Agent Connector / 橡皮筋 / 工具箱…）
+# --------------------------------------------------------------------------- #
+JS_EXTERNAL = r"""
+const out = {available: false, namespaces: {}, help: {}};
+try {
+  if (typeof external === 'undefined' || !external) return out;
+  out.available = true;
+  for (const ns of Object.keys(external)) {
+    try {
+      const api = external[ns];
+      out.namespaces[ns] = Object.keys(api || {});
+    } catch (e) { out.namespaces[ns] = []; }
+  }
+  for (const ns of Object.keys(out.namespaces)) {
+    for (const api of out.namespaces[ns]) {
+      try {
+        if (eda && eda.sys_Help && typeof eda.sys_Help.help === 'function') {
+          const h = await eda.sys_Help.help('external', ns, api);
+          if (h) out.help[ns + '.' + api] = h;
+        }
+      } catch (e) { /* 无 help 元数据不影响调用 */ }
+    }
+  }
+} catch (e) { out.error = String(e); }
+return out;
+"""
+
+
+def external_apis() -> dict:
+    """列出当前 EDA 页面上扩展注册的 external API（只读）。"""
+    h = find_bridge()
+    if not h:
+        return {"ok": False, "error": "bridge 未连接", "next": next_steps(bridge_found=False)}
+    res = execute(h["port"], JS_EXTERNAL)
+    return res
+
+
+def call_external(namespace: str, api: str, args: list | None = None,
+                  yes: bool = False) -> dict:
+    """调用扩展注入的 external.<namespace>.<api>(...args)。
+
+    默认 dry-run；只允许调用已注册的 API，不拼接任意 JS。参数必须是 JSON 数组。
+    """
+    args = list(args or [])
+    code = ("const out={ok:false};\n"
+            "try {\n"
+            f"  const ns=external[{json.dumps(namespace)}];\n"
+            f"  if(!ns) return {{ok:false,error:'namespace 未注册'}};\n"
+            f"  const fn=ns[{json.dumps(api)}];\n"
+            f"  if(typeof fn!=='function') return {{ok:false,error:'api 未注册'}};\n"
+            f"  const r=await fn(...{json.dumps(args, ensure_ascii=False)});\n"
+            "  return {ok:true,result:r};\n"
+            "} catch(e){ return {ok:false,error:String(e)}; }\n")
+    if not yes:
+        return {"ok": False, "dry_run": True, "hint": "确认后加 --yes 调用扩展 API",
+                "namespace": namespace, "api": api, "args": args, "code": code}
+    h = find_bridge()
+    if not h:
+        return {"ok": False, "error": "bridge 未连接", "next": next_steps(bridge_found=False)}
+    return execute(h["port"], "(async function(eda){\n" + code + "\n})")
+
+
+JS_EXTENSIONS_INDEX = r"""
+const out = {items: [], error: null};
+try {
+  const dbs = await indexedDB.databases();
+  const dbInfo = (dbs || []).find(d => (d.name || '').indexOf('User_') === 0);
+  if (!dbInfo) return {items: [], error: '没有找到 EDA 扩展数据库'};
+  const req = indexedDB.open(dbInfo.name);
+  const db = await new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+  if (!db.objectStoreNames.contains('extensionsIndex')) return {items: [], error: 'extensionsIndex 不存在'};
+  const tx = db.transaction('extensionsIndex', 'readonly');
+  const st = tx.objectStore('extensionsIndex');
+  const all = await new Promise((res, rej) => { const r = st.getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  let cfg = {};
+  try {
+    const tx2 = db.transaction('extensionsUserConfig', 'readonly');
+    const st2 = tx2.objectStore('extensionsUserConfig');
+    const all2 = await new Promise((res, rej) => { const r = st2.getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    for (const c of all2 || []) cfg[c.uuid || c.key || c.name] = c;
+  } catch (e) { /* 配置读不到不影响列出扩展 */ }
+  out.items = (all || []).map((r) => {
+    const c = r.config || r;
+    const h = c.headerMenus || r.headerMenus || {};
+    const menus = [];
+    for (const env of Object.keys(h)) {
+      for (const top of (h[env] || [])) {
+        menus.push({env, title: top.title, items: (top.menuItems || []).map(x => ({id: x.id, title: x.title, registerFn: x.registerFn}))});
+      }
+    }
+    const cu = cfg[c.uuid] || cfg[r.uuid] || {};
+    return {
+      uuid: c.uuid || r.uuid, name: c.name || r.name, displayName: c.displayName || r.displayName,
+      version: c.version || r.version, publisher: c.publisher || r.publisher,
+      description: c.description || r.description, entry: c.entry || r.entry,
+      enabled: cu.enabled !== false && cu.disabled !== true,
+      menus,
+    };
+  });
+  db.close();
+} catch (e) { out.error = String(e); }
+return out;
+"""
+
+
+def extension_index() -> dict:
+    """读取 EDA 本地扩展索引（只读，不依赖 external API 是否注册）。"""
+    h = find_bridge()
+    if not h:
+        return {"ok": False, "error": "bridge 未连接", "next": next_steps(bridge_found=False)}
+    return execute(h["port"], JS_EXTENSIONS_INDEX)
