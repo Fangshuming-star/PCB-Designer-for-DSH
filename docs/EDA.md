@@ -295,21 +295,57 @@ python -m unittest discover -s tests     # 全量（当前 160+ 项）
 （design.json / parts.csv / BOM / 分页）、dry-run 不执行写 JS、import dry-run/非 zip 拒绝、
 status/project/shot 的数据形状与空文档诊断。
 
-## JLC 主工作流：原理图 + PCB 都在嘉立创
+## JLC 主工作流：原理图 + PCB 都在嘉立创（原生直画）
 
 ```text
-pcb_eda action=schematic yes=true     # 器件/网标/短线落到 JLC 原理图
+pcb_eda action=schematic yes=true     # 新建 PCBForge-<工程>-<时间戳> 并落原理图，记录 project/schematic uuid
 pcb_eda action=project                 # 读回图页/器件
-pcb_eda action=draw-pcb yes=true      # 当前 JLC 工程内新建 PCB，原生图元直画
-pcb_eda action=jlc-auto yes=true      # JLC autoLayout + autoRouting(45°)
-pcb_eda action=workflow mode=both yes=true  # 只原理图/只PCB/两者
+pcb_eda action=draw-pcb yes=true      # 按 board.json 原生直画：板框 + 库器件 + 焊盘网络 + 走线/过孔
+pcb_eda action=jlc-auto yes=true      # 嘉立创原生 autoRouting(45°)
+pcb_eda action=workflow mode=both yes=true  # 原理图 → PCB 直画 → 45° 布线
 pcb_eda action=shot                   # 截 JLC 画布
 ```
 
-- `draw-pcb` 必须先打开 JLC 目标工程；先 `dmt_Pcb.createPcb`，打开 PCB 后
-  `pcb_Document.importChanges` 从当前 JLC 原理图取器件/网表，再用
-  `pcb_PrimitiveComponent.modify` / `pcb_PrimitiveLine.create` / `pcb_PrimitiveVia.create`
-  直接写坐标、板框、走线、过孔，最后 `pcb_Document.save`。
+### 为什么不用 `importChanges`（2026-12-06 实测，EDA V3.2.186）
+
+`pcb_Document.importChanges()` 在这个版本里**返回 `true` 但一个器件都不导**：
+
+- `createPcb` → `createBoard(sch, pcb)` → `openDocument` → `importChanges()` /
+  `importChanges(sch)` / `importChanges(sch, true)` 四种写法都返回 `true`，
+  回读 `pcb_PrimitiveComponent.getAll()` 仍是 0，`pcb_PrimitivePad` 也是 0；
+- 同一工程里 `sch_ManufactureData.getNetlistFile` 能导出 3 器件 + 3 网络的正常网表，
+  说明原理图本身没问题，是导入这一步静默不生效；
+- 旧 `draw_pcb` 还把 125 器件 + 222 走线 + 97 过孔塞进**一次** `/execute`，
+  桥固定 30 s 超时，必然超时丢结果 —— 这是“画了 125 器件、回读 0 图元”的第二个原因。
+
+所以 `draw-pcb` 改成**完全原生直画**，不依赖 `importChanges`：
+
+1. `checks/eda-schematic.json` 记住落图工程（`eda_project.uuid`）与原理图 uuid；
+   `draw-pcb` 按这条记录 `openProject`，不再用“当前打开的工程”（旧实现会把板画进用户工程）；
+2. `dmt_Pcb.createPcb()`（已有非空 PCB 时新建一块，不覆盖旧板）；
+3. 4 层板用 `pcb_Layer.setTheNumberOfCopperLayers(4)` 打开内层（INNER_1=15、INNER_2=16）；
+4. 板框：`pcb_MathPolygon.createPolygon` + `pcb_PrimitivePolyline.create('', 11, ...)`；
+5. 器件：`lib_Device.search(mpn)` → `pcb_PrimitiveComponent.create(dev, layer, x, y)`，
+   再 `toAsync().setState_Designator/Rotation.done()`；
+6. 网络：`comp.getAllPins()` → 逐个 `pin.toAsync().setState_Net(net).done()`；
+7. 走线/过孔：`pcb_PrimitiveLine.create(net, layer, ...)` / `pcb_PrimitiveVia.create(net, x, y, drill, size)`；
+8. `pcb_Document.save()` 后**回读计数**，`verified` 不通过就 `ok=false`。
+
+### 单位与坐标
+
+- JLC PCB API 用 **mil**；`board.json` 用 mm 且 y 向上，画布 y 向下 ⇒ `y_jlc = -y_mm × 39.3701`。
+  实测校验：导入板 C1 在 EDA 为 `(762, -799)` mil，`board.json` 为 `(19.36, 20.29)` mm。
+- 层号：`TOP=1 / BOTTOM=2 / INNER_n = 14+n`（In1=15、In2=16）/ `BOARD_OUTLINE=11`。
+
+### 分批与超时
+
+桥的 `/execute` **固定 30 s** 超时，所有批量都按 25 s 预算切块：
+器件 6 个/批、走线 45 段/批、过孔 40 个/批、库搜索 12 个 MPN/批。
+`jlc-auto` 的 `autoRouting` 是长任务（文档 900 s 上限），因此用
+「启动不 await + 轮询 `window.__pf.route`」收集结果，而不是同步等。
+
+其余约定不变：
+
 - 本地 `pcb_board/place/route/pour/drc` 是**规划与校验**，不是最终画布；最终以 JLC 为准。
 - `import-board` 仅保留为旧版兜底；用户明确说“不要导入”时禁止使用。
 - 默认 dry-run；`yes=true` 才写 JLC。测试工程用 `pcb_eda action=cleanup` 清掉。

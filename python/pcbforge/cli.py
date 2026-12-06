@@ -994,11 +994,24 @@ def cmd_eda(args) -> int:
         elif action == "draw-pcb":
             res = eda.draw_pcb(project, yes=getattr(args, "yes", False),
                                schematic_uuid=getattr(args, "schematic", "") or "",
-                               launch_eda=getattr(args, "launch_eda", False))
+                               launch_eda=getattr(args, "launch_eda", False),
+                               with_copper=getattr(args, "with_copper", False),
+                               from_schematic=getattr(args, "from_schematic", False))
         elif action == "jlc-auto":
             res = eda.jlc_auto(project, yes=getattr(args, "yes", False),
                                layout=not getattr(args, "no_layout", False),
                                route=not getattr(args, "no_route", False))
+        elif action == "drc":
+            res = eda.drc_check(project)
+        elif action == "config":
+            res = eda.config_action(
+                project, backend=getattr(args, "backend", "") or "",
+                auto_close=(getattr(args, "auto_close", None)))
+        elif action == "close":
+            res = eda.close_documents(project, restore_project=getattr(args, "restore", "") or "")
+        elif action == "jlc-auto-status":
+            res = eda.jlc_auto_status(project,
+                                      timeout=float(getattr(args, "wait", 120) or 120))
         elif action == "workflow":
             res = eda.workflow(project, mode=getattr(args, "mode", "both") or "both",
                                yes=getattr(args, "yes", False),
@@ -1252,7 +1265,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("eda", help="嘉立创EDA 读写：状态/工程/原理图/导入/截图")
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "ensure", "project", "schematic", "draw-pcb", "jlc-auto", "workflow",
+                   choices=["status", "ensure", "project", "schematic", "draw-pcb", "jlc-auto", "jlc-auto-status", "drc", "config", "close", "workflow",
                             "import", "import-board", "shot", "extensions", "extension", "cleanup", "invoke"])
     p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
     p.add_argument("--yes", action="store_true", help="真正写入（默认 dry-run）")
@@ -1271,6 +1284,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--schematic", default="", help="draw-pcb 绑定的 JLC 原理图 UUID")
     p.add_argument("--mode", default="both", choices=["schematic", "pcb", "both"],
                    help="workflow 组合模式")
+    p.add_argument("--backend", default="", choices=["", "jlc", "kicad", "none"],
+                   help="config：默认 EDA 后端（jlc/kicad/none）")
+    p.add_argument("--auto-close", dest="auto_close", action="store_true", default=None,
+                   help="config：写入类动作结束后自动关闭自己打开的 EDA 标签页")
+    p.add_argument("--no-auto-close", dest="auto_close", action="store_false",
+                   help="config：不自动关闭")
+    p.add_argument("--restore", default="", help="close：关闭后切回的工程 uuid")
+    p.add_argument("--from-schematic", action="store_true",
+                   help="draw-pcb 的网络以 JLC 原理图导出的网表为准（先原理图再 PCB）")
+    p.add_argument("--with-copper", action="store_true",
+                   help="draw-pcb 同时画本地走线/过孔（默认不画，铜交给 jlc-auto 原生布线）")
     p.add_argument("--no-layout", action="store_true", help="jlc-auto 跳过自动布局")
     p.add_argument("--no-route", action="store_true", help="jlc-auto 跳过自动布线")
     p.add_argument("--reuse-current", action="store_true",

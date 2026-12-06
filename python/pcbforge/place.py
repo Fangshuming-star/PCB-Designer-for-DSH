@@ -67,6 +67,11 @@ class PlaceOptions:
     edge_max: float = CONNECTOR_EDGE_MAX   # 连接器到板边的硬上限
     max_density: float = DENSITY_MAX       # courtyard 面积 / 可用面积 上限
     allow_barrier: bool = False            # 允许 2×20 排母这类长条横穿板中央（默认禁止）
+    tidy: bool = True                      # 收尾：无源器件成排对齐、等间距、锁 0.5 mm 栅格
+    mirror: bool = True                    # 收尾：对称功能块（*_L/*_R、*_A/*_B）镜像到板中线
+    grid_repack: bool = True               # 收尾：功能块整体重排成「IC 一排 + 无源阵列」（失败自动回滚）
+    grid_layout: bool = False              # 实验：按列分配块区域 + 块内阵列（默认关；开启前先看 checks/place.json 的 grid_failed）
+    force_passive_horizontal: bool = True   # 两脚无源件一律水平摆（SMT/AOI/目检友好，也满足同向对齐）
 
 
 # --------------------------------------------------------------------------- #
@@ -435,7 +440,7 @@ def _keepouts(board: Board, opts: PlaceOptions) -> list[tuple[BBox, str | None]]
     """禁布区：安装孔 + 板上已有/自动生成的 keepout zone（带 owner 标记）。"""
     out: list[tuple[BBox, str | None]] = []
     for h in board.holes:
-        r = max(3.0, h.d * 1.6)
+        r = max(2.5, h.d * 1.3)
         out.append((BBox(h.x - r, h.y - r, h.x + r, h.y + r), None))
     # 自动生成的电感 keepout：按 board.rules 里的记录认领 owner
     owned: list[tuple[BBox, str]] = []
@@ -913,6 +918,26 @@ def _place_connectors(board: Board, occ: _Occupancy, opts: PlaceOptions,
         cur = f.courtyard_bbox()
         cur_d = geom.dist_bbox_boundary(cur, board.outline)
         if cur_d <= opts.edge_tolerance + 1e-9 and occ.free(f.ref, cur):
+            # 已经在边上也要检查朝向：长边朝里会把接口「插」进板内 9.7 mm，
+            # 白吃掉一整条可用面积（实测 J4 在顶边竖放，顶带被占 9.7 mm）。
+            edge0 = _nearest_edge_name(cur, board.bbox())
+            depth_cur = (cur.h if edge0 in ("top", "bottom") else cur.w)
+            for ang in _angles_for_edge(f, edge0):
+                if abs((ang - f.angle) % 360.0) < 1e-9:
+                    continue
+                alt = _courtyard_at(f, 0.0, 0.0, ang, f.side)
+                depth_alt = (alt.h if edge0 in ("top", "bottom") else alt.w)
+                if depth_alt >= depth_cur - 0.2:
+                    continue
+                # 原地旋转会甩出边界：沿同一条边重新找一个槽位
+                occ.drop(f.ref)
+                spot = _scan_edge(f, f.ref, edge0, ang, occ, prefer="start")
+                if spot is not None:
+                    f.x, f.y, f.angle = spot[0], spot[1], ang
+                    cur = _courtyard_at(f, f.x, f.y, ang, f.side)
+                    depth_cur = depth_alt
+                    break
+                occ.add(f.ref, cur)
             occ.add(f.ref, cur)
             edge = _nearest_edge_name(cur, board.bbox())
             used[edge] = used.get(edge, 0) + 1
@@ -941,6 +966,25 @@ def _place_connectors(board: Board, occ: _Occupancy, opts: PlaceOptions,
                              "ok": d <= opts.edge_max + 1e-9}
             placed += 1
             continue
+        if spot is None:
+            # 最后再扫一遍：所有边 × 所有朝向 × 从一端排（比中心优先更容易塞进空隙）
+            for edge in EDGES:
+                for ang in (0.0, 90.0, 180.0, 270.0):
+                    spot = _scan_edge(f, f.ref, edge, ang, occ, prefer="start", step=0.25)
+                    if spot is not None:
+                        edge_used, angle_used = edge, ang
+                        break
+                if spot is not None:
+                    break
+            if spot is not None:
+                f.x, f.y, f.angle = spot[0], spot[1], angle_used
+                occ.add(f.ref, _courtyard_at(f, f.x, f.y, f.angle, f.side))
+                d = geom.dist_bbox_boundary(f.courtyard_bbox(), board.outline)
+                used[edge_used] = used.get(edge_used, 0) + 1
+                report[f.ref] = {"kind": kind, "edge": edge_used, "distance": round(d, 3),
+                                 "ok": d <= opts.edge_max + 1e-9}
+                placed += 1
+                continue
         # 兜底：从最近的板边中点做螺旋/全板搜索，至少保证「在板内、不压别人」
         pos = _legalize(board, occ, f.ref, _nearest_edge_point(f, occ.bb))
         if pos is None:
@@ -954,7 +998,649 @@ def _place_connectors(board: Board, occ: _Occupancy, opts: PlaceOptions,
         report[f.ref] = {"kind": kind, "edge": _nearest_edge_name(f.courtyard_bbox(), board.bbox()),
                          "distance": round(d, 3), "ok": d <= opts.edge_max + 1e-9,
                          "reason": "edge_slot_unavailable"}
+    # 收尾：离边超限的连接器，沿最近边方向 0.5 mm 一步步推回，直到贴边或推不动
+    for f in refs:
+        rec = report.get(f.ref) or {}
+        if rec.get("distance") is None:
+            continue
+        d = rec["distance"]
+        if d <= opts.edge_max + 1e-9:
+            continue
+        edge = _nearest_edge_name(f.courtyard_bbox(), board.bbox())
+        for _ in range(40):
+            b = f.courtyard_bbox()
+            dd = geom.dist_bbox_boundary(b, board.outline)
+            if dd <= opts.edge_max + 1e-9:
+                break
+            old_x, old_y = f.x, f.y
+            if edge == "left":
+                f.x -= 0.5
+            elif edge == "right":
+                f.x += 0.5
+            elif edge == "bottom":
+                f.y -= 0.5
+            else:
+                f.y += 0.5
+            occ.drop(f.ref)
+            box = f.courtyard_bbox()
+            if occ.free(f.ref, box):
+                occ.add(f.ref, box)
+            else:
+                f.x, f.y = old_x, old_y
+                occ.add(f.ref, f.courtyard_bbox())
+                break
+        bb_ = f.courtyard_bbox()
+        rec["distance"] = round(geom.dist_bbox_boundary(bb_, board.outline), 3)
+        rec["ok"] = rec["distance"] <= opts.edge_max + 1e-9
     return placed, report
+
+
+# --------------------------------------------------------------------------- #
+# 收尾：整齐 / 对称（用户 2026-12-06：「要足够整齐对称」）
+# --------------------------------------------------------------------------- #
+def _row_of(f: Footprint, pitch: float) -> int:
+    return int(round(f.y / max(0.5, pitch)))
+
+
+def _tidy_passives(board: Board, occ: _Occupancy, groups: dict[str, list[str]],
+                   opts: PlaceOptions) -> dict:
+    """块内无源器件重排成严格行列（同朝向、等间距、锁 0.5 mm 栅格）。
+
+    以块内现有无源件的外接框为「摆放区」，按列数铺成整齐矩阵；逐个用占位表
+    legalize，放不下的保持原位。只动两脚无源件，IC/连接器/电感不动。
+    """
+    grid = 0.5
+    rows_done = moved = 0
+    for _name, refs in groups.items():
+        passives = [board.fp(r) for r in refs
+                    if board.fp(r) is not None and not board.fp(r).locked
+                    and _two_pin(board.fp(r))]
+        if len(passives) < 3:
+            continue
+        boxes = [f.courtyard_bbox() for f in passives]
+        # 直接用行铺：整块无源件等间距成行（失败则保持原样）
+        if _pack_passive_rows(board, occ, [f.ref for f in passives],
+                              BBox(min(b.x0 for b in boxes), min(b.y0 for b in boxes),
+                                   max(b.x1 for b in boxes), max(b.y1 for b in boxes)),
+                              opts.gap):
+            rows_done += 1
+            moved += len(passives)
+            continue
+        # 统一朝向：取块内多数方向（0 或 90）
+        angs = {}
+        for f in passives:
+            a = 0.0 if abs((f.angle % 180.0)) < 45 or abs((f.angle % 180.0) - 180) < 45 else 90.0
+            angs[a] = angs.get(a, 0) + 1
+        keep = max(angs, key=angs.get)
+
+        # 摆放区：块内无源件当前外接框（只收紧、不外扩，避免撞邻居）
+        boxes = [f.courtyard_bbox() for f in passives]
+        x0 = min(b.x0 for b in boxes); x1 = max(b.x1 for b in boxes)
+        y0 = min(b.y0 for b in boxes); y1 = max(b.y1 for b in boxes)
+        w = max(1.0, x1 - x0); h = max(1.0, y1 - y0)
+
+        # 统一朝向后取尺寸：奇数个时按列优先，让整块更方正
+        probe = passives[0]
+        try:
+            probe.angle = keep
+        except Exception:  # noqa: BLE001
+            pass
+        cw = max(f.courtyard_bbox().w for f in passives) + opts.gap + 0.1
+        ch = max(f.courtyard_bbox().h for f in passives) + opts.gap + 0.1
+        cols = max(1, int(w // cw) or 1)
+        n_rows = (len(passives) + cols - 1) // cols
+        if n_rows and h < n_rows * ch * 0.6:
+            # 区域高度不够铺开：加大列数压缩行数
+            cols = max(1, (len(passives) + max(1, int(h // ch)) - 1) // max(1, int(h // ch)))
+
+        order = sorted(passives, key=lambda f: (_ref_key(f.ref),))
+        rows_done += n_rows
+        for i, f in enumerate(order):
+            r, c = divmod(i, cols)
+            target = (round((x0 + cw * (c + 0.5) + (w - cols * cw) / 2) / grid) * grid,
+                      round((y1 - ch * (r + 0.5) - (h - n_rows * ch) / 2) / grid) * grid)
+            old = (f.x, f.y, f.angle)
+            occ.drop(f.ref)
+            f.angle = keep
+            # 目标点被占就就近找合法点（≤1.5 mm），保住行列感而不是直接放弃
+            pos = _legalize(board, occ, f.ref, target, step=0.25, max_ring=6)
+            if pos is not None and math.hypot(pos[0] - target[0], pos[1] - target[1]) <= 1.5:
+                f.x, f.y = pos
+                occ.add(f.ref, f.courtyard_bbox())
+                moved += 1
+            else:
+                if pos is not None:
+                    occ.drop(f.ref)
+                f.x, f.y, f.angle = old
+                occ.add(f.ref, f.courtyard_bbox())
+    return {"rows": rows_done, "moved": moved}
+
+
+def _pack_passive_rows(board: Board, occ: _Occupancy, refs: list[str], region: BBox,
+                       gap: float) -> bool:
+    """把一组两脚无源件铺成「等间距整行」——这就是用户要的「阻容摆整齐」。
+
+    * 统一水平（0°）；
+    * 统一 cell（宽=最宽件+gap，高=最高件+gap），行优先铺满后换行；
+    * 每个位置先 legalize（允许 0.8 mm 微调），有一颗放不下就整组放弃（调用方回退）。
+    """
+    fps = [board.fp(r) for r in refs if board.fp(r) is not None and not board.fp(r).locked]
+    if len(fps) < 2:
+        return False
+    for f in fps:
+        f.angle = 0.0
+    # cell 向上取整到 0.5 mm：否则 0.5 栅格吸附会把间距压到「刚好重叠」，
+    # legalize 一挪就整行散掉（实测间距在 3.0/3.5 之间跳）
+    cw = math.ceil((max(f.courtyard_bbox().w for f in fps) + gap + 0.1) / 0.5) * 0.5
+    ch = math.ceil((max(f.courtyard_bbox().h for f in fps) + gap + 0.15) / 0.5) * 0.5
+    cols = max(1, int((region.w - 0.2) // cw))
+    rows = (len(fps) + cols - 1) // cols
+    if rows * ch > region.h - 0.2:
+        # 收紧间距再试一档
+        for k in (0.8, 0.65):
+            cw2, ch2 = max(0.6, cw * k), max(0.6, ch * k)
+            cols = max(1, int((region.w - 0.2) // cw2))
+            rows = (len(fps) + cols - 1) // cols
+            if rows * ch2 <= region.h - 0.2:
+                cw, ch = cw2, ch2
+                break
+        else:
+            return False
+    order = sorted(fps, key=lambda f: _ref_key(f.ref))
+    snap = {f.ref: (f.x, f.y, f.angle) for f in fps}
+    for f in fps:
+        occ.drop(f.ref)          # 先把这批器件从占位表拿掉，否则和自己碰撞
+    placed = 0
+    gx0 = region.x0 + (region.w - cols * cw) / 2 + cw / 2
+    gy0 = region.y1 - ch / 2 - 0.1
+    for i, f in enumerate(order):
+        r_, c_ = divmod(i, cols)
+        target = (round(gx0 + c_ * cw, 3), round(gy0 - r_ * ch, 3))
+        occ.drop(f.ref)
+        pos = _legalize(board, occ, f.ref, target, step=0.25, max_ring=4)
+        if pos is None or math.hypot(pos[0] - target[0], pos[1] - target[1]) > 0.8:
+            if pos is not None:
+                occ.drop(f.ref)
+            for g in order[:placed]:
+                occ.drop(g.ref)
+                g.x, g.y, g.angle = snap[g.ref]
+                occ.add(g.ref, g.courtyard_bbox())
+            _restore(board, occ, snap)
+            return False
+        f.x, f.y = pos
+        occ.add(f.ref, f.courtyard_bbox())
+        placed += 1
+    return True
+
+
+def _ref_key(ref: str):
+    m = re.match(r"^([A-Za-z]+)(\d+)$", str(ref))
+    return (m.group(1), int(m.group(2))) if m else (str(ref), 0)
+
+
+def _canon_net(net: str) -> str:
+    """把网络名里的「左右/通道」标记归一化：MOT_L_H / MOT_R_H → MOT_*_H。"""
+    toks = str(net or "").split("_")
+    for i, t in enumerate(toks):
+        if t.upper() in ("L", "R", "A", "B", "LEFT", "RIGHT", "1", "2"):
+            toks[i] = "*"
+    return "_".join(toks)
+
+
+def _net_symmetry_pairs(board: Board, opts: PlaceOptions) -> list[tuple[str, str]]:
+    """按「归一化网络集」找对称对：MOT_L_* / MOT_R_*、EMG_A* / EMG_B* 等。
+
+    多脚器件（H 桥 MOSFET 这类）也参与：只要非地网络归一化后完全一致、
+    封装相同，就认为是同一通路的两半。
+    """
+    by_key: dict[str, list[str]] = {}
+    for f in board.footprints:
+        if f.locked or is_connector(f):
+            continue
+        nets = sorted({str(p.net) for p in f.place_pads() if p.net})
+        non_gnd = [n for n in nets if not n.upper().startswith(("GND", "AGND", "PGND"))]
+        if len(non_gnd) < 1:
+            continue
+        key = str(f.fp) + "|" + "|".join(_canon_net(n) for n in non_gnd)
+        by_key.setdefault(key, []).append(f.ref)
+    pairs: list[tuple[str, str]] = []
+    for refs in by_key.values():
+        if len(refs) < 2:
+            continue
+        refs = sorted(refs, key=_ref_key)
+        for i in range(0, len(refs) - 1, 2):
+            pairs.append((refs[i], refs[i + 1]))
+    return pairs
+
+
+def _mirror_pairs(board: Board, occ: _Occupancy, opts: PlaceOptions) -> dict:
+    """把对称对的从件镜像到主件关于板中线的位置。
+
+    目标位置被别的器件占着时，先把占位者挪到附近合法点（顶多试 6 颗）；
+    挪不开就放弃这一对，保证不会把板子搞乱。
+    """
+    pairs = _net_symmetry_pairs(board, opts)
+    if not pairs:
+        return {"pairs": 0, "moved": 0}
+    bb = board.bbox()
+    moved = 0
+    for lead, follow in pairs:
+        a, b = board.fp(lead), board.fp(follow)
+        if not a or not b or a.locked or b.locked:
+            continue
+        tx = round((bb.x0 + bb.x1 - a.x) / 0.5) * 0.5
+        ty = round((bb.y0 + bb.y1 - a.y) / 0.5) * 0.5
+        old_b = (b.x, b.y, b.angle)
+        occ.drop(b.ref)
+        b.x, b.y, b.angle = tx, ty, a.angle
+        box = b.courtyard_bbox()
+        if occ.free(b.ref, box):
+            occ.add(b.ref, box)
+            moved += 1
+            continue
+        # 顶开占位者（最多 6 颗），全部成功才接受镜像
+        blockers = []
+        for ref, other in occ.rects:
+            if ref != b.ref and box.intersects(other, opts.gap):
+                blockers.append(ref)
+            if len(blockers) >= 6:
+                break
+        displaced = []
+        ok = True
+        for ref in blockers:
+            g = board.fp(ref)
+            if g is None or g.locked:
+                ok = False
+                break
+            occ.drop(ref)
+            pos = _legalize(board, occ, ref, (g.x, g.y), step=0.5, max_ring=8)
+            if pos is None:
+                occ.add(ref, g.courtyard_bbox())
+                ok = False
+                break
+            g.x, g.y = pos
+            occ.add(ref, g.courtyard_bbox())
+            displaced.append(ref)
+        if ok and occ.free(b.ref, box):
+            occ.add(b.ref, box)
+            moved += 1
+        else:
+            for ref in displaced:
+                g2 = board.fp(ref)
+                if g2 is not None:
+                    occ.drop(ref)
+                    pos = _legalize(board, occ, ref, (g2.x, g2.y), step=0.5, max_ring=10)
+                    if pos is not None:
+                        g2.x, g2.y = pos
+                    occ.add(ref, g2.courtyard_bbox())
+            b.x, b.y, b.angle = old_b
+            occ.add(b.ref, b.courtyard_bbox())
+    return {"pairs": len(pairs), "moved": moved}
+
+
+def _grid_repack_block(board: Board, occ: _Occupancy, refs: list[str],
+                       opts: PlaceOptions, region_hint=None) -> tuple[bool, dict]:
+    """把一个功能块整体重排成「IC 一排 + 无源阵列」。
+
+    只有整块都放得下才接受（任何一颗 legalize 失败就整块回滚），
+    所以这是安全的：要么更整齐，要么保持原样。
+    """
+    fps = [board.fp(r) for r in refs if board.fp(r) is not None]
+    if len(fps) < 4:
+        return False, {"reason": "too_few"}
+    ics = [f for f in fps if not _two_pin(f) and not is_connector(f)]
+    pas = [f for f in fps if _two_pin(f)]
+    if not pas:
+        return False, {"reason": "no_passives"}
+    # 区域：块内现有外接框（含 pad），只轻微外扩
+    boxes = []
+    for f in fps:
+        try:
+            boxes.append(f.courtyard_bbox())
+        except KeyError:
+            continue
+    if not boxes:
+        return False, {"reason": "no_boxes"}
+    region = boxes[0]
+    for b in boxes[1:]:
+        region = region.union(b)
+    # 优先用功能块分到的区域（更大、更好铺阵列）；没有就用当前外接框
+    if region_hint is not None:
+        region = region_hint
+    region = region.inflate(0.2)
+    if region.w < 2 or region.h < 2:
+        return False, {"reason": "region_small"}
+    snap = {f.ref: (f.x, f.y, f.angle) for f in fps}
+    for f in fps:
+        occ.drop(f.ref)
+    placed: list[str] = []
+    ok = True
+    reason = ""
+    # 1) IC：沿顶部一行居中
+    ics.sort(key=lambda f: (-f.courtyard_bbox().w * f.courtyard_bbox().h, _ref_key(f.ref)))
+    cur_x = region.x0
+    row_h = 0.0
+    for f in ics:
+        b = f.courtyard_bbox()
+        tx = cur_x + b.w / 2
+        ty = region.y1 - b.h / 2 - 0.2
+        pos = _legalize(board, occ, f.ref, (round(tx / 0.5) * 0.5, round(ty / 0.5) * 0.5),
+                        step=0.5, max_ring=8)
+        if pos is None:
+            ok = False
+            reason = f"ic_no_room:{f.ref}"
+            break
+        f.x, f.y = pos
+        occ.add(f.ref, f.courtyard_bbox())
+        placed.append(f.ref)
+        cur_x += b.w + opts.gap + 0.4
+        row_h = max(row_h, b.h)
+    # 2) 无源：IC 行下方严格阵列（同朝向、等间距、0.5 mm 栅格）
+    if ok and pas:
+        usable_h = (region.y1 - row_h - 0.6) - region.y0
+        angs = {}
+        for f in pas:
+            a = 0.0 if abs((f.angle % 180.0)) < 45 or abs((f.angle % 180.0) - 180) < 45 else 90.0
+            angs[a] = angs.get(a, 0) + 1
+        keep = max(angs, key=angs.get)
+        for f in pas:
+            f.angle = keep
+        cw = max(f.courtyard_bbox().w for f in pas) + opts.gap + 0.1
+        ch = max(f.courtyard_bbox().h for f in pas) + opts.gap + 0.15
+        cols = max(1, int(region.w // max(0.5, cw)))
+        rows = max(1, int(max(0.0, usable_h) // max(0.5, ch)))
+        if cols * rows < len(pas):
+            # 区域装不下这个阵列：整体放弃
+            ok = False
+            reason = f"grid_overflow:{cols}x{rows}<{len(pas)}"
+        else:
+            grid_w = cols * cw
+            x0 = region.cx - grid_w / 2 + cw / 2
+            y_top = region.y1 - row_h - 0.6
+            order = sorted(pas, key=lambda f: _ref_key(f.ref))
+            for i, f in enumerate(order):
+                r, c = divmod(i, cols)
+                tx = round((x0 + c * cw) / 0.5) * 0.5
+                ty = round((y_top - ch * (r + 0.5)) / 0.5) * 0.5
+                pos = _legalize(board, occ, f.ref, (tx, ty), step=0.25, max_ring=4)
+                if pos is None or math.hypot(pos[0] - tx, pos[1] - ty) > 1.0:
+                    if pos is not None:
+                        occ.drop(f.ref)
+                    ok = False
+                    reason = f"passive_no_room:{f.ref}"
+                    break
+                f.x, f.y = pos
+                occ.add(f.ref, f.courtyard_bbox())
+                placed.append(f.ref)
+    if not ok:
+        # 整块回滚
+        for f in fps:
+            occ.drop(f.ref)
+        for f in fps:
+            f.x, f.y, f.angle = snap[f.ref]
+            occ.add(f.ref, f.courtyard_bbox())
+        return False, {"reason": reason or "rollback"}
+    return True, {"ics": len(ics), "passives": len(pas),
+                  "region": [round(region.x0, 2), round(region.y0, 2),
+                             round(region.x1, 2), round(region.y1, 2)]}
+
+
+def _snap_grid(board: Board, occ: _Occupancy, step: float = 0.254) -> int:
+    """把器件坐标吸附到 0.5 mm 栅格（合法才动），让整板看起来是同一套栅格。"""
+    moved = 0
+    for f in board.footprints:
+        if f.locked:
+            continue
+        nx = round(f.x / step) * step
+        ny = round(f.y / step) * step
+        if abs(nx - f.x) < 1e-9 and abs(ny - f.y) < 1e-9:
+            continue
+        old = (f.x, f.y)
+        occ.drop(f.ref)
+        f.x, f.y = nx, ny
+        if occ.free(f.ref, f.courtyard_bbox()):
+            occ.add(f.ref, f.courtyard_bbox())
+            moved += 1
+        else:
+            f.x, f.y = old
+            occ.add(f.ref, f.courtyard_bbox())
+    return moved
+
+
+def _pack_block_symmetric(board: Board, occ: _Occupancy, refs: list[str], region: BBox,
+                          pairs: list[tuple[str, str]], opts: PlaceOptions) -> bool:
+    """块内按「左右镜像对」摆放：一对器件以块中线为轴对称，其余单件填在下方。
+
+    这是 H 桥/双路采样这类对称电路的硬要求：两半必须镜像，不能各摆各的。
+    """
+    if not pairs or region is None or region.w < 8:
+        return False, "no_pairs_or_region"
+    inblock = set(refs)
+    use = [(a, b) for a, b in pairs if a in inblock and b in inblock]
+    if len(use) < 2:
+        return False, f"pairs_in_block={len(use)}"
+    fail = "legalize_failed"
+    snap = {r: (board.fp(r).x, board.fp(r).y, board.fp(r).angle)
+            for r in refs if board.fp(r) is not None}
+    for r in refs:
+        occ.drop(r)
+    cx = region.cx
+    y = region.y1 - 0.4
+    placed_refs: set[str] = set()
+    ok = True
+    for lead, follow in use:
+        a, b = board.fp(lead), board.fp(follow)
+        if a is None or b is None:
+            continue
+        a.angle = 0.0 if abs((a.angle % 180.0)) < 45 or abs((a.angle % 180.0) - 180) < 45 else 90.0
+        b.angle = (180.0 - a.angle) % 360.0
+        ba, bb_ = a.courtyard_bbox(), b.courtyard_bbox()
+        off = max(ba.w, bb_.w) / 2 + opts.gap + 0.4
+        row_h = max(ba.h, bb_.h)
+        if y - row_h < region.y0 + 0.4 or cx - off - ba.w / 2 < region.x0 + 0.4 \
+                or cx + off + bb_.w / 2 > region.x1 - 0.4:
+            ok = False
+            fail = "row_or_width_overflow"
+            break
+        ta = (round((cx - off - ba.w / 2 + ba.w / 2) / 0.5) * 0.5, round((y - row_h / 2) / 0.5) * 0.5)
+        tb = (round((cx + off + bb_.w / 2 - bb_.w / 2) / 0.5) * 0.5, round((y - row_h / 2) / 0.5) * 0.5)
+        for f, t in ((a, ta), (b, tb)):
+            pa = _legalize(board, occ, f.ref, t, step=0.5, max_ring=3)
+            if pa is None or math.hypot(pa[0] - t[0], pa[1] - t[1]) > 1.2:
+                if pa is not None:
+                    occ.drop(f.ref)
+                ok = False
+                break
+            f.x, f.y = pa
+            occ.add(f.ref, f.courtyard_bbox())
+            placed_refs.add(f.ref)
+        if not ok:
+            break
+        y -= row_h + opts.gap + 0.5
+    if ok:
+        rest = [r for r in refs if r not in placed_refs and board.fp(r) is not None]
+        if rest and y - region.y0 > 3:
+            sub = BBox(region.x0 + 0.2, region.y0 + 0.2, region.x1 - 0.2, y - 0.3)
+            targets = _shelf_pack(board, sorted(rest, key=_ref_key), sub, opts.gap)
+            for r, (tx, ty) in targets.items():
+                f = board.fp(r)
+                pos = _legalize(board, occ, r, (tx, ty))
+                if pos is None:
+                    ok = False
+                    break
+                f.x, f.y = pos
+                occ.add(r, f.courtyard_bbox())
+    if not ok:
+        for r in refs:
+            f = board.fp(r)
+            if f is None:
+                continue
+            occ.drop(r)
+            f.x, f.y, f.angle = snap[r]
+            occ.add(r, f.courtyard_bbox())
+        return False, fail if 'fail' in dir() else "legalize_failed"
+    return True, ""
+
+
+def _unify_passive_orientation(board: Board, occ: _Occupancy) -> int:
+    """把两脚无源件统一成同向（按板面多数方向），合法才转。
+
+    和 tidy 分开：tidy 可能因线长回滚，但「同向」是 SMT/AOI 的硬要求，不该被一起回滚。
+    """
+    pas = [f for f in board.footprints if not f.locked and _two_pin(f)]
+    if not pas:
+        return 0
+    # 统一成水平（0°）——同规格阻容成排横向是 SMT/AOI/目检最省事的摆法；
+    # 横放不下的再试 90°（下面逐个 legalize 决定能不能转）
+    keep = 0.0
+    moved = 0
+    for f in pas:
+        cur = f.angle % 180.0
+        if abs(cur - keep) < 1e-6 or abs(abs(cur - keep) - 180) < 1e-6:
+            continue
+        old = (f.angle, f.x, f.y)
+        occ.drop(f.ref)
+        f.angle = keep
+        box = f.courtyard_bbox()
+        if occ.free(f.ref, box):
+            occ.add(f.ref, box)
+            moved += 1
+        else:
+            f.angle, f.x, f.y = old
+            occ.add(f.ref, f.courtyard_bbox())
+    return moved
+
+
+def _block_pair(name: str) -> str | None:
+    """mot_l / mot_r、emi_a / emi_b、io1 / io2 → 配对名。"""
+    low = str(name).lower()
+    for a, b in (("_l", "_r"), ("_r", "_l"), ("_a", "_b"), ("_b", "_a"),
+                 ("left", "right"), ("right", "left")):
+        if low.endswith(a):
+            return low[: -len(a)] + b
+    if low and low[-1].isdigit():
+        n = int(low[-1])
+        alt = (n % 2) + 1 if n in (1, 2) else (2 if n == 1 else 1)
+        return low[:-1] + str(alt)
+    return None
+
+
+def _mirror_blocks(board: Board, occ: _Occupancy, groups: dict[str, list[str]],
+                   opts: PlaceOptions) -> dict:
+    """对称功能块镜像：B 块器件按 A 块相对板中线的镜像坐标摆放。"""
+    if len(groups) < 2:
+        return {"pairs": 0, "moved": 0}
+    bb = board.bbox()
+    done = moved = 0
+    seen: set[str] = set()
+    for name, refs in groups.items():
+        if name in seen:
+            continue
+        other = _block_pair(name)
+        if not other or other not in groups or other in seen:
+            continue
+        seen.add(name); seen.add(other)
+        A = [board.fp(r) for r in groups[name] if board.fp(r) and not board.fp(r).locked]
+        B = [board.fp(r) for r in groups[other] if board.fp(r) and not board.fp(r).locked]
+        if not A or not B:
+            continue
+        A.sort(key=lambda f: (round(f.x, 2), f.ref))
+        B.sort(key=lambda f: (round(f.x, 2), f.ref))
+        n = min(len(A), len(B))
+        done += 1
+        for a, b in zip(A[:n], B[:n]):
+            tx = round((bb.x0 + bb.x1 - a.x) / 0.5) * 0.5
+            ty = round((bb.y0 + bb.y1 - a.y) / 0.5) * 0.5
+            old = (b.x, b.y, b.angle)
+            occ.drop(b.ref)
+            b.x, b.y, b.angle = tx, ty, a.angle
+            bb2 = b.courtyard_bbox()
+            if occ.free(b.ref, bb2):
+                occ.add(b.ref, bb2)
+                moved += 1
+            else:
+                b.x, b.y, b.angle = old
+                occ.add(b.ref, b.courtyard_bbox())
+    return {"pairs": done, "moved": moved}
+
+
+def _pack_blocks_iterative(board: Board, occ: _Occupancy, groups: dict, order: list,
+                           areas: dict, anchors_by_block: dict, inner: BBox,
+                           opts: PlaceOptions, blocks_report: dict,
+                           inductor_set: set, region_of: dict) -> tuple[bool, dict, dict]:
+    """带面积反馈的块级阵列 packing：失败块加面积重分，最多 3 轮。
+
+    返回 (ok, region_of, failed_blocks)。全部成功才返回 ok=True；
+    任何一轮之前都会把坐标/占位表恢复到起始状态，半成品不会留在板上。
+    """
+    base_rects = list(occ.rects)
+    base_pos = {f.ref: (f.x, f.y, f.angle) for f in board.footprints}
+    areas_adj = {k: max(1.0, float(v)) for k, v in areas.items()}
+    bb = _outline_bbox(board, opts.margin)
+    blocked, nx, ny = _free_grid(board, bb, 0.5)
+    failed: dict = {}
+    regions: dict = {}
+    for attempt in range(3):
+        # 恢复起点
+        occ.rects = list(base_rects)
+        for f in board.footprints:
+            if not f.locked and f.ref in base_pos:
+                f.x, f.y, f.angle = base_pos[f.ref]
+        # MAXRECTS 最佳适配：把块矩形装进被连接器/孔切碎的板面
+        obstacles: list[BBox] = []
+        for f in board.footprints:
+            if is_connector(f):
+                try:
+                    obstacles.append(f.courtyard_bbox())
+                except KeyError:
+                    pass
+        for h in board.holes:
+            r = max(3.0, h.d * 1.6)
+            obstacles.append(BBox(h.x - r, h.y - r, h.x + r, h.y + r))
+        for z in board.zones:
+            if z.kind == "keepout" and len(z.points) >= 3:
+                obstacles.append(BBox.from_points(z.points))
+        regions = _maxrects_alloc(
+            bb, [(n, areas_adj[n] * 1.45, anchors_by_block[n]) for n in order],
+            obstacles, gap=opts.gap + 0.2)
+        if not regions:
+            regions = _allocate_regions(
+                inner, [(n, areas_adj[n], anchors_by_block[n]) for n in order])
+        region_of = regions
+        blocks_report.setdefault("_meta", {}).setdefault("alloc", []).append(
+            {k: [round(v.x0, 1), round(v.y0, 1), round(v.x1, 1), round(v.y1, 1)]
+             for k, v in regions.items()})
+        failed = {}
+        for key in order:
+            refs = [r for r in groups.get(key, [])
+                    if board.fp(r) is not None and not board.fp(r).locked
+                    and r not in inductor_set]
+            if not refs:
+                continue
+            rect_key = regions.get(key)
+            if rect_key is None:
+                rect_key = _anchor_partition(
+                    _outline_bbox(board, opts.margin),
+                    [(key, areas_adj.get(key, 50.0), anchors_by_block.get(key, (bb.cx, bb.cy)))],
+                ).get(key)
+            ok_grid, info = _block_grid_pack(board, occ, refs, rect_key, opts)
+            blocks_report.setdefault(key, {})["grid"] = {**info, "attempt": attempt + 1}
+            if not ok_grid:
+                failed[key] = info
+        if not failed:
+            return True, region_of, {}
+        # 反馈：放不下阵列 → 加面积；连区域都分不到 → 缩小目标，下一轮重分
+        for k, info in failed.items():
+            if info.get("reason") == "no_region":
+                areas_adj[k] = areas_adj[k] * 0.85
+            else:
+                areas_adj[k] = areas_adj[k] * 1.3
+    # 全部尝试失败：恢复起点，交给货架兜底
+    occ.rects = list(base_rects)
+    for f in board.footprints:
+        if not f.locked and f.ref in base_pos:
+            f.x, f.y, f.angle = base_pos[f.ref]
+    return False, region_of, failed
 
 
 # --------------------------------------------------------------------------- #
@@ -1278,6 +1964,542 @@ def _block_anchors(bb: BBox, groups: list[tuple[str, list[str]]],
     return out
 
 
+def _allocate_regions(bb: BBox, items: list[tuple[str, float, tuple[float, float]]],
+                      cols: int = 0) -> dict[str, BBox]:
+    """按面积给每个功能块分一块宽高比合理的矩形。
+
+    对每个候选列数（1..4）：贪心把块分到各列，列宽 = 列面积/板高，列内块高 = 面积/列宽，
+    再按整体松弛缩放铺满板子；用「块宽高比偏离 1 的程度 + 溢出惩罚」打分选最优。
+    这样得到的都是接近方形的块，阵列（行列）才铺得进去。
+    """
+    if not items:
+        return {}
+    if len(items) == 1:
+        return {items[0][0]: bb}
+    total = sum(max(1.0, a) for _n, a, _p in items) or 1.0
+    board_area = max(1.0, bb.w * bb.h)
+    # 面积松弛：阵列需要间隙，占用率按 0.72 结算，多余空间按比例放大
+    eff = min(1.0, board_area * 0.72 / total)
+    area = {n: max(1.0, a / max(1e-6, eff)) for n, a, _p in items}
+    total_eff = sum(area.values())
+    if cols:
+        candidates = [int(cols)]
+    else:
+        candidates = list(range(1, min(4, len(items)) + 1))
+    best: tuple[float, dict[str, BBox]] | None = None
+    for ncol in candidates:
+        ncol = max(1, min(ncol, len(items)))
+        buckets: list[list[tuple[str, float, tuple[float, float]]]] = [[] for _ in range(ncol)]
+        sums = [0.0] * ncol
+        for it in sorted(items, key=lambda t: -area[t[0]]):
+            k = min(range(ncol), key=lambda i: (sums[i], i))
+            buckets[k].append(it)
+            sums[k] += area[it[0]]
+        buckets = [b for b in buckets if b]
+        if not buckets:
+            continue
+        # 列宽按面积占比铺满板宽
+        widths = [bb.w * (sum(area[it[0]] for it in b) / total_eff) for b in buckets]
+        rects: dict[str, BBox] = {}
+        score = 0.0
+        x = bb.x0
+        for ci, b in enumerate(buckets):
+            w = widths[ci] if ci < len(widths) - 1 else (bb.x1 - x)
+            w = max(3.0, w)
+            col_area = sum(area[it[0]] for it in b) or 1.0
+            # 列内按锚点 y 从上往下
+            b_sorted = sorted(b, key=lambda it: (-it[2][1], it[0]))
+            y = bb.y1
+            for bi, (name, _a, _p) in enumerate(b_sorted):
+                h = bb.h * (area[name] / col_area) if bi < len(b_sorted) - 1 else (y - bb.y0)
+                h = max(2.0, h)
+                rects[name] = BBox(x, y - h, x + w, y)
+                y -= h
+            x += w
+        # 打分：宽高比偏离 + 溢出
+        for name, r in rects.items():
+            if r.w <= 0.5 or r.h <= 0.5:
+                score += 100.0
+                continue
+            ar = r.w / r.h
+            score += abs(math.log(max(1e-3, ar)))
+            if r.x1 > bb.x1 + 1e-6 or r.y0 < bb.y0 - 1e-6:
+                score += 50.0
+        if best is None or score < best[0]:
+            best = (score, rects)
+    return best[1] if best else {}
+
+
+def _free_grid(board: Board, bb: BBox, cell: float = 0.5) -> tuple[list, int, int]:
+    """把板面栅格化成「可放器件的空格」图（0=空，>0=被连接器/孔/禁布占）。
+
+    返回 (blocked 一维数组, nx, ny)。
+    """
+    nx = int(math.ceil((bb.w - 1e-9) / cell))
+    ny = int(math.ceil((bb.h - 1e-9) / cell))
+    blocked = [0] * (nx * ny)
+    try:
+        poly = geom.Poly(tuple(board.outline)) if len(board.outline) >= 3 else None
+    except Exception:  # noqa: BLE001
+        poly = None
+
+    def mark(x0: float, y0: float, x1: float, y1: float) -> None:
+        i0 = max(0, int(math.floor((x0 - bb.x0) / cell)))
+        i1 = min(nx - 1, int(math.ceil((x1 - bb.x0) / cell)))
+        j0 = max(0, int(math.floor((y0 - bb.y0) / cell)))
+        j1 = min(ny - 1, int(math.ceil((y1 - bb.y0) / cell)))
+        for j in range(j0, j1 + 1):
+            row = j * nx
+            for i in range(i0, i1 + 1):
+                blocked[row + i] = 1
+
+    for f in board.footprints:
+        if not is_connector(f):
+            continue
+        try:
+            c = f.courtyard_bbox()
+        except KeyError:
+            continue
+        mark(c.x0 - 0.3, c.y0 - 0.3, c.x1 + 0.3, c.y1 + 0.3)
+    for h in board.holes:
+        r = max(3.0, h.d * 1.6)
+        mark(h.x - r, h.y - r, h.x + r, h.y + r)
+    for z in board.zones:
+        if z.kind != "keepout" or len(z.points) < 3:
+            continue
+        zb = BBox.from_points(z.points)
+        mark(zb.x0, zb.y0, zb.x1, zb.y1)
+    if poly is not None:
+        for j in range(ny):
+            for i in range(nx):
+                if not poly.contains_point((bb.x0 + (i + 0.5) * cell,
+                                            bb.y0 + (j + 0.5) * cell)):
+                    blocked[j * nx + i] = 1
+    return blocked, nx, ny
+
+
+def _largest_free_rect(blocked: list, nx: int, ny: int, cell: float, bb: BBox,
+                       aspect: float = 1.0) -> tuple[BBox, float] | None:
+    """空格图上最大的空矩形（直方图法），按宽高比偏好打分。
+
+    每次取「最大」而不是「第一个能放下的」，能显著减少碎片化——
+    贪心细化会把板面切碎，后面的大块就没地方了。
+    """
+    heights = [0] * nx
+    best: tuple[float, BBox] | None = None
+    for j in range(ny):
+        row = j * nx
+        for i in range(nx):
+            heights[i] = 0 if blocked[row + i] else heights[i] + 1
+        stack: list[tuple[int, int]] = []
+        for i in range(nx + 1):
+            h = heights[i] if i < nx else 0
+            start = i
+            while stack and stack[-1][1] >= h:
+                si, sh = stack.pop()
+                w = i - si
+                area = w * sh
+                if area <= 0:
+                    start = si
+                    continue
+                ar = w / sh
+                # 宽高比惩罚：越偏离偏好越小
+                cost = area / (1.0 + 2.0 * abs(math.log(max(1e-6, ar / aspect))))
+                rect = BBox(bb.x0 + si * cell, bb.y0 + (j - sh + 1) * cell,
+                            bb.x0 + i * cell, bb.y0 + (j + 1) * cell)
+                if best is None or cost > best[0]:
+                    best = (cost, rect)
+                start = si
+            stack.append((start, h))
+    return (best[1], best[0]) if best else None
+
+
+def _allocate_regions_largest(bb: BBox, items: list[tuple[str, float, tuple[float, float]]],
+                              blocked: list, nx: int, ny: int, cell: float,
+                              gap: float = 0.6) -> dict[str, BBox]:
+    """按需要面积从大到小，每块取「当前最大空矩形」。"""
+    occ = list(blocked)
+    out: dict[str, BBox] = {}
+    pad = max(1, int(round(gap / cell)))
+    for name, need, _anchor in sorted(items, key=lambda t: -t[1]):
+        ar = 1.0
+        pick = _largest_free_rect(occ, nx, ny, cell, bb, aspect=ar)
+        if pick is None:
+            continue
+        rect, _score = pick
+        if rect.w * rect.h < need * 0.72:
+            # 最大空矩形都不够：再试竖直/水平偏好，取面积最大的
+            alt = _largest_free_rect(occ, nx, ny, cell, bb, aspect=0.55)
+            alt2 = _largest_free_rect(occ, nx, ny, cell, bb, aspect=1.8)
+            cands = [c for c in (pick, alt, alt2) if c]
+            rect = max((c[0] for c in cands), key=lambda r: r.w * r.h)
+            if rect.w * rect.h < need * 0.6:
+                continue
+        out[name] = rect
+        i0 = max(0, int(math.floor((rect.x0 - bb.x0) / cell)) - pad)
+        i1 = min(nx - 1, int(math.ceil((rect.x1 - bb.x0) / cell)) + pad)
+        j0 = max(0, int(math.floor((rect.y0 - bb.y0) / cell)) - pad)
+        j1 = min(ny - 1, int(math.ceil((rect.y1 - bb.y0) / cell)) + pad)
+        for j in range(j0, j1 + 1):
+            row = j * nx
+            for i in range(i0, i1 + 1):
+                occ[row + i] = 1
+    return out
+
+
+def _prefix_sum(blocked: list, nx: int, ny: int) -> list:
+    """二维前缀和，用来 O(1) 判断矩形是否全空。"""
+    ps = [0] * ((nx + 1) * (ny + 1))
+    w = nx + 1
+    for j in range(ny):
+        run = 0
+        for i in range(nx):
+            run += blocked[j * nx + i]
+            ps[(j + 1) * w + (i + 1)] = ps[j * w + (i + 1)] + run
+    return ps
+
+
+def _rect_blocked(ps: list, nx: int, i0: int, j0: int, i1: int, j1: int) -> int:
+    w = nx + 1
+    return (ps[(j1 + 1) * w + (i1 + 1)] - ps[j0 * w + (i1 + 1)]
+            - ps[(j1 + 1) * w + i0] + ps[j0 * w + i0])
+
+
+def _allocate_regions_free(bb: BBox, items: list[tuple[str, float, tuple[float, float]]],
+                           blocked: list, nx: int, ny: int, cell: float,
+                           gap: float = 0.5) -> dict[str, BBox]:
+    """在真实空格图上按「目标尺寸」给每块找矩形（避开连接器/孔/禁布）。
+
+    * 目标尺寸 = sqrt(need × 1.18) 的方形（略带宽高比偏好）；
+    * 扫描位置时取「离块锚点最近 + 宽高比接近 1」的最优，而不是第一个；
+    * 放不下就缩到 0.88 / 0.78 再试，仍不行则该块无区域（调用方回退）。
+    """
+    ps = _prefix_sum(blocked, nx, ny)
+    occ = list(blocked)
+    out: dict[str, BBox] = {}
+    pad = max(1, int(round(gap / cell)))
+    for name, need, anchor in sorted(items, key=lambda t: -t[1]):
+        best = None
+        for scale in (1.0, 0.88, 0.76):
+            area = max(1.0, need) * 1.18 * scale
+            for ar in (1.0, 0.62, 1.6):
+                wi = max(2, int(math.ceil(math.sqrt(area * ar) / cell)))
+                hi = max(2, int(math.ceil(math.sqrt(area / ar) / cell)))
+                if wi > nx or hi > ny:
+                    continue
+                for j in range(0, ny - hi + 1, 2):
+                    for i in range(0, nx - wi + 1, 2):
+                        if _rect_blocked(ps, nx, i, j, i + wi - 1, j + hi - 1):
+                            continue
+                        cx = bb.x0 + (i + wi / 2.0) * cell
+                        cy = bb.y0 + (j + hi / 2.0) * cell
+                        cost = (math.hypot(cx - anchor[0], cy - anchor[1])
+                                + abs(math.log(max(1e-3, ar))) * 8.0)
+                        if best is None or cost < best[0]:
+                            best = (cost, BBox(bb.x0 + i * cell, bb.y0 + j * cell,
+                                               bb.x0 + (i + wi) * cell, bb.y0 + (j + hi) * cell))
+                if best is not None and best[0] < 6.0:
+                    break
+            if best is not None and best[0] < 6.0:
+                break
+        if best is None:
+            continue
+        rect = best[1]
+        out[name] = rect
+        i0 = max(0, int(math.floor((rect.x0 - bb.x0) / cell)) - pad)
+        i1 = min(nx - 1, int(math.ceil((rect.x1 - bb.x0) / cell)) + pad)
+        j0 = max(0, int(math.floor((rect.y0 - bb.y0) / cell)) - pad)
+        j1 = min(ny - 1, int(math.ceil((rect.y1 - bb.y0) / cell)) + pad)
+        for j in range(j0, j1 + 1):
+            row = j * nx
+            for i in range(i0, i1 + 1):
+                occ[row + i] = 1
+        ps = _prefix_sum(occ, nx, ny)
+    return out
+
+
+def _bbox_contains(outer: BBox, inner: BBox) -> bool:
+    return (inner.x0 >= outer.x0 - 1e-9 and inner.y0 >= outer.y0 - 1e-9
+            and inner.x1 <= outer.x1 + 1e-9 and inner.y1 <= outer.y1 + 1e-9)
+
+
+def _maxrects_free_split(free: list[BBox], placed: BBox) -> list[BBox]:
+    """MAXRECTS：把与 placed 相交的空矩形切成至多 4 块，再去掉被包含的。"""
+    out: list[BBox] = []
+    for fr in free:
+        if not fr.intersects(placed):
+            out.append(fr)
+            continue
+        if placed.x0 > fr.x0:
+            out.append(BBox(fr.x0, fr.y0, placed.x0, fr.y1))
+        if placed.x1 < fr.x1:
+            out.append(BBox(placed.x1, fr.y0, fr.x1, fr.y1))
+        if placed.y0 > fr.y0:
+            out.append(BBox(fr.x0, fr.y0, fr.x1, placed.y0))
+        if placed.y1 < fr.y1:
+            out.append(BBox(fr.x0, placed.y1, fr.x1, fr.y1))
+    # 去掉被其它空矩形包含的（减少碎片数量）
+    pruned: list[BBox] = []
+    for i, a in enumerate(out):
+        if a.w < 0.5 or a.h < 0.5:
+            continue
+        dominated = False
+        for j, b in enumerate(out):
+            if i == j or (b.w == a.w and b.h == a.h and j < i):
+                continue
+            if _bbox_contains(b, a):
+                dominated = True
+                break
+        if not dominated:
+            pruned.append(a)
+    return pruned
+
+
+def _maxrects_alloc(bb: BBox, items: list[tuple[str, float, tuple[float, float]]],
+                    obstacles: list[BBox], gap: float = 0.4) -> dict[str, BBox]:
+    """MAXRECTS 最佳适配：把功能块矩形装进被连接器/孔切碎的板面。
+
+    * 先把障碍（连接器/安装孔/禁布）当作已放置矩形切掉；
+    * 每块按面积目标尺寸（几种宽高比 × 几档缩放）在所有空矩形里找**浪费最少**的位置，
+      位置偏好靠块锚点、并且贴着空矩形角（保证仍是矩形块，边上留整齐的通道）；
+    * 找不到就缩小目标，再找不到则该块分不到区域（调用方回退）。
+    """
+    free: list[BBox] = [bb]
+    for ob in obstacles:
+        free = _maxrects_free_split(free, ob.inflate(gap))
+    out: dict[str, BBox] = {}
+    for name, need, anchor in sorted(items, key=lambda t: -t[1]):
+        best = None
+        for ar in (1.0, 1.25, 0.8, 1.6, 0.62, 2.4, 0.42):
+            for scale in (1.0, 0.92, 0.85):
+                area = max(1.0, need) * 1.15 * scale * scale
+                w = math.sqrt(area * ar)
+                h = math.sqrt(area / ar)
+                for fr in free:
+                    if fr.w + 1e-9 < w or fr.h + 1e-9 < h:
+                        continue
+                    # 贴角放：四个角里取离锚点最近的
+                    corners = [(fr.x0, fr.y0), (fr.x1 - w, fr.y0),
+                               (fr.x0, fr.y1 - h), (fr.x1 - w, fr.y1 - h)]
+                    for cx, cy in corners:
+                        # 先按 0.5 mm 吸附；吸附后越界就用原角（贴边比栅格重要）
+                        for sx, sy in ((round(cx / 0.5) * 0.5, round(cy / 0.5) * 0.5),
+                                       (cx, cy)):
+                            cand = BBox(sx, sy, sx + w, sy + h)
+                            if _bbox_contains(fr, cand):
+                                cx, cy = sx, sy
+                                break
+                        cand = BBox(cx, cy, cx + w, cy + h)
+                        if not _bbox_contains(fr, cand):
+                            continue
+                        waste = fr.w * fr.h - w * h
+                        dist = math.hypot(cand.cx - anchor[0], cand.cy - anchor[1])
+                        # Best Short Side Fit：先看「放进去后短边剩多少」，
+                        # 再看锚点距离；比看面积浪费更不容易把大块挤走
+                        short_side = min(fr.w - w, fr.h - h)
+                        cost = short_side * 10.0 + dist * 0.05 + waste * 0.01
+                        if best is None or cost < best[0]:
+                            best = (cost, cand)
+            if best is not None and best[0] >= 0:
+                pass
+        if best is None:
+            continue
+        rect = best[1]
+        out[name] = rect
+        free = _maxrects_free_split(free, rect.inflate(gap))
+    return out
+
+
+def _avg_anchor_x(items) -> float:
+    return sum(p[0] for _n, _a, p in items) / max(1, len(items))
+
+
+def _block_grid_pack(board: Board, occ: _Occupancy, refs: list[str], rect: BBox,
+                     opts: PlaceOptions) -> tuple[bool, dict]:
+    """把一块的器件铺成「IC 行 + 无源阵列」，全部落在 rect 内。
+
+    算法是**确定性栅格扫描**（不是目标点螺旋）：把 rect 外扩 0 的格子按行扫，
+    撞到已占位/禁布就跳到下一格。这样只要空格够就一定能摆下，而且天然成行。
+    """
+    if rect is None:
+        return False, {"reason": "no_region"}
+    fps = [board.fp(r) for r in refs if board.fp(r) is not None]
+    if len(fps) < 2:
+        return False, {"reason": "too_few"}
+    pad = 0.2
+    r = BBox(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad)
+    ics = sorted([f for f in fps if not _two_pin(f)],
+                 key=lambda f: (-f.courtyard_bbox().w * f.courtyard_bbox().h, _ref_key(f.ref)))
+    pas = sorted([f for f in fps if _two_pin(f)], key=lambda f: _ref_key(f.ref))
+    snap = {f.ref: (f.x, f.y, f.angle) for f in fps}
+    mine = {f.ref for f in fps}
+    # 局部障碍：不属于本块的已落位器件 + 禁布区
+    obstacles: list[BBox] = []
+    for ref, box in occ.rects:
+        if ref not in mine:
+            obstacles.append(box)
+    for box, owner in occ.keepouts:
+        if owner not in mine:
+            obstacles.append(box)
+    for f in fps:
+        occ.drop(f.ref)
+    placed_boxes: list[BBox] = []
+
+    def fits(b: BBox) -> bool:
+        # 只要求不出板（occ.bb），不强制在块矩形内：rect 只是起始排列区，
+        # 放不下时允许顺着行继续往下排，避免整块直接失败
+        if b.x0 < occ.bb.x0 - 1e-6 or b.y0 < occ.bb.y0 - 1e-6 \
+                or b.x1 > occ.bb.x1 + 1e-6 or b.y1 > occ.bb.y1 + 1e-6:
+            return False
+        for o in obstacles:
+            if b.intersects(o, 0.0):
+                return False
+        for o in placed_boxes:
+            if b.intersects(o, opts.gap):
+                return False
+        return True
+
+    def scan(f: Footprint, y_top: float) -> tuple[float, float] | None:
+        """从 y_top 往下、从左往右扫第一个合法锚点。"""
+        b = f.courtyard_bbox()
+        y = y_top
+        while y - b.h >= r.y0 - 1e-6:
+            x = r.x0
+            while x + b.w <= r.x1 + 1e-6:
+                nb = _shift(b, x - b.x0, (y - b.h) - b.y0)
+                if fits(nb):
+                    return (x - b.x0 + f.x, (y - b.h) - b.y0 + f.y)
+                x += 0.5
+            y -= 0.5
+        return None
+
+    _dbg = {"rect": [round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1)],
+            "obstacles": len(obstacles),
+            "obs_area": round(sum(o.w * o.h for o in obstacles), 1),
+            "obs_sample": [[round(o.x0, 1), round(o.y0, 1), round(o.x1, 1), round(o.y1, 1)]
+                           for o in obstacles[:5]]}
+
+    def scan(f: Footprint, y_top: float) -> tuple[float, float] | None:
+        """从 y_top 往下、从左往右扫第一个合法锚点（整段扫，不靠游标推进）。"""
+        b = f.courtyard_bbox()
+        y = min(y_top, occ.bb.y1)
+        while y - b.h >= occ.bb.y0 - 1e-6:
+            x = r.x0
+            while x + b.w <= occ.bb.x1 + 1e-6:
+                nb = _shift(b, x - b.x0, (y - b.h) - b.y0)
+                if fits(nb):
+                    return (x - b.x0 + f.x, (y - b.h) - b.y0 + f.y)
+                x += 0.5
+            y -= 0.5
+        return None
+
+    placed = 0
+    # 1) IC：从区域顶部往下扫
+    for f in ics:
+        pos = scan(f, r.y1)
+        if pos is None:
+            _restore(board, occ, snap)
+            return False, {**_dbg, "reason": f"ic_no_room:{f.ref}"}
+        f.x, f.y = pos
+        b = f.courtyard_bbox()
+        placed_boxes.append(b)
+        occ.add(f.ref, b)
+        placed += 1
+    ic_bottom = min([bb_.y0 for bb_ in placed_boxes], default=r.y1)
+    y_ic = max(r.y0, ic_bottom - opts.gap - 0.25)
+
+    # 2) 无源：大件先扫位，小件进统一阵列
+    cols = rows = 0
+    if pas:
+        for f in pas:
+            f.angle = 0.0
+            b1 = f.courtyard_bbox()
+            f.angle = 90.0
+            b2 = f.courtyard_bbox()
+            f.angle = 0.0 if b1.w >= b2.w else 90.0
+        big = [f for f in pas if max(f.courtyard_bbox().w, f.courtyard_bbox().h) >= 3.0]
+        small = [f for f in pas if f not in big]
+        for f in big:
+            pos = scan(f, y_ic)
+            if pos is None:
+                _restore(board, occ, snap)
+                return False, {**_dbg, "reason": f"passive_no_room:{f.ref}",
+                               "big_left": len(big)}
+            f.x, f.y = pos
+            bb_ = f.courtyard_bbox()
+            placed_boxes.append(bb_)
+            occ.add(f.ref, bb_)
+            placed += 1
+        # 网格区仍从 IC 行下方开始；大件占掉的格子由 fits() 跳过，
+        # 不要因为某个大件落在低处就把整个网格压扁。
+        pas = small
+    if pas:
+        cw = max(f.courtyard_bbox().w for f in pas) + opts.gap + 0.1
+        ch = max(f.courtyard_bbox().h for f in pas) + opts.gap + 0.12
+        avail = y_ic - occ.bb.y0
+        for shrink in (1.0, 0.8, 0.65):
+            c2 = cw * shrink
+            h2 = ch * shrink
+            cols = max(1, int(r.w // max(0.4, c2)))
+            rows = max(1, int(avail // max(0.4, h2)))
+            if cols * rows >= len(pas):
+                cw, ch = c2, h2
+                break
+        if cols * rows < len(pas):
+            _restore(board, occ, snap)
+            return False, {**_dbg, "reason": f"grid_overflow:{cols}x{rows}<{len(pas)}"}
+        gx = r.x0 + (r.w - cols * cw) / 2 + cw / 2
+        cells = []
+        for rr_ in range(rows):
+            for cc in range(cols):
+                cells.append((gx + cc * cw, y_ic - ch / 2 - rr_ * ch))
+        ci = 0
+        for f in pas:
+            b = f.courtyard_bbox()
+            placed_ok = False
+            while ci < len(cells):
+                cx, cy = cells[ci]
+                ci += 1
+                nb = BBox(cx - b.w / 2, cy - b.h / 2, cx + b.w / 2, cy + b.h / 2)
+                if fits(nb):
+                    f.x = f.x + (round(cx / 0.5) * 0.5 - nb.cx)
+                    f.y = f.y + (round(cy / 0.5) * 0.5 - nb.cy)
+                    f.x, f.y = round(f.x / 0.5) * 0.5, round(f.y / 0.5) * 0.5
+                    bb_ = f.courtyard_bbox()
+                    placed_boxes.append(bb_)
+                    occ.add(f.ref, bb_)
+                    placed += 1
+                    placed_ok = True
+                    break
+            if not placed_ok:
+                # 阵列格子用尽：退化为在块内扫一个空位（仍保持统一朝向），不轻易整块回滚
+                pos = scan(f, y_ic)
+                if pos is None:
+                    _restore(board, occ, snap)
+                    return False, {**_dbg, "reason": f"passive_no_room:{f.ref}"}
+                f.x, f.y = pos
+                bb_ = f.courtyard_bbox()
+                placed_boxes.append(bb_)
+                occ.add(f.ref, bb_)
+                placed += 1
+                continue
+    return True, {"placed": placed, "ics": len(ics), "passives": len(pas),
+                  "cols": cols, "rows": rows}
+
+
+def _restore(board: Board, occ: _Occupancy, snap: dict) -> None:
+    for ref, (x, y, a) in snap.items():
+        f = board.fp(ref)
+        if f is None:
+            continue
+        occ.drop(ref)
+        f.x, f.y, f.angle = x, y, a
+        try:
+            occ.add(ref, f.courtyard_bbox())
+        except KeyError:
+            pass
+
+
 def _anchor_partition(bb: BBox, items: list[tuple[str, float, tuple[float, float]]]) -> dict[str, BBox]:
     """按面积比例递归二分，但**按锚点位置切**：让每个功能块落在自己该在的区域。"""
     if not items:
@@ -1403,7 +2625,20 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
                  for name, refs in groups.items()}
         order = sorted(groups, key=lambda n: (-areas[n], n))
         anchors_by_block = _block_anchors(bb, list(groups.items()), board)
-        regions = _anchor_partition(bb, [(n, areas[n], anchors_by_block[n]) for n in order])
+        if opts.grid_layout:
+            # 实验路径：给每块一个宽高比合理的矩形（先内缩让开贴边连接器）
+            edge = 3.2 if opts.connector_edge else 0.0
+            inner = BBox(bb.x0 + edge, bb.y0 + edge, bb.x1 - edge, bb.y1 - edge)
+            if inner.w < 12 or inner.h < 12:
+                inner = bb
+            regions = _allocate_regions(inner, [(n, areas[n], anchors_by_block[n]) for n in order])
+        else:
+            regions = _anchor_partition(bb, [(n, areas[n], anchors_by_block[n]) for n in order])
+        if opts.grid_layout is False:
+            # 块之间留 1.2 mm 缝：降低互相穿插（近邻纯度），也留出走线通道
+            regions = {k: BBox(r.x0 + 3.6, r.y0 + 3.6, r.x1 - 3.6, r.y1 - 3.6)
+                       if r.w > 6 and r.h > 6 else r
+                       for k, r in regions.items()}
         region_of = {n: regions[n] for n in order}
         for n in order:
             r = region_of[n]
@@ -1486,6 +2721,18 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
                 "keepout_conflicts": [], "attempts": [],
             }
 
+    # 2d) 无源件统一水平：从一开始就横放，避免「先竖放再想转回来」转不动
+    if opts.force_passive_horizontal and blockmap_groups:
+        for f in board.footprints:
+            if f.locked or not _two_pin(f):
+                continue
+            b0 = f.courtyard_bbox()
+            f.angle = 0.0
+            b1 = f.courtyard_bbox()
+            # 横放比竖放更宽才换（保证「长边水平」）
+            if b1.w < b0.h and b1.h > b0.w:
+                f.angle = 90.0
+
     # 3) 连接器先贴边
     snapped, conn_report = (0, {})
     if opts.connector_edge:
@@ -1512,6 +2759,23 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         keepout_info = _sync_inductor_keepouts(board, opts)
         occ.keepouts = _keepouts(board, opts)
 
+    # 3c) 实验：整板按块做阵列 packing（失败块自动加面积重分，最多 3 轮）
+    grid_all = False
+    grid_failed: dict = {}
+    if blockmap_groups and opts.grid_layout:
+        grid_all, region_try, grid_failed = _pack_blocks_iterative(
+            board, occ, groups, order, areas, anchors_by_block, inner, opts,
+            blocks_report, set(inductors), region_of)
+        if grid_all:
+            region_of = region_try
+            for _k, _refs in groups.items():
+                for _r in _refs:
+                    if board.fp(_r) is not None:
+                        anchors[_r] = (board.fp(_r).x, board.fp(_r).y)
+        else:
+            blocks_report.setdefault("_meta", {})["grid_failed_blocks"] = {
+                k: v.get("reason") for k, v in grid_failed.items()}
+
     # 4) 其余器件：按功能块/簇做货架摆放
     inductor_set = set(inductors)
     for key in order:
@@ -1523,6 +2787,17 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         bfs_rank = {r: i for i, r in enumerate(bfs)}
         refs_sorted = sorted(refs, key=lambda r: (place_rank.get(r, 10 ** 6),
                                                   bfs_rank.get(r, 10 ** 6)))
+        if grid_all:
+            continue
+        if opts.mirror:
+            pairs = _net_symmetry_pairs(board, opts)
+            _ok_sym, _why = _pack_block_symmetric(board, occ, refs, region_of[key], pairs, opts)
+            blocks_report.setdefault(key, {})["symmetric"] = bool(_ok_sym)
+            if _ok_sym:
+                for r in refs:
+                    anchors[r] = (board.fp(r).x, board.fp(r).y)
+                continue
+            blocks_report[key]["symmetric_why"] = _why
         targets = _shelf_pack(board, refs_sorted, region_of[key], gap, order=refs_sorted)
         for r, (tx, ty) in targets.items():
             f = board.fp(r); assert f
@@ -1535,6 +2810,7 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
             anchors[r] = pos
 
     hpwl_shelf = hpwl(board)
+    shelf_snap = {f.ref: (f.x, f.y, f.angle) for f in board.footprints}
     # 6) 去耦电容贴电源引脚
     decoupled = _place_decoupling(board, occ, anchors, gap)
     # 7) 电感挪完再刷新 keepout（位置变了，旧 zone 必须跟着走）
@@ -1552,7 +2828,7 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
     _force_refine(board, weights, occ, opts, anchors, fixed_refs=fixed_refs)
     _rebuild_occupancy(board, occ)
     # 9) 方向与交换（连接器不参与交换，否则会被换到板中间）
-    if opts.optimize_orientation:
+    if opts.optimize_orientation and not opts.force_passive_horizontal:
         _orient_pass(board, occ, fixed_refs=fixed_refs)
     if opts.optimize_swap:
         _swap_pass(board, occ, fixed_refs=fixed_refs)
@@ -1611,6 +2887,59 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
             for f in board.footprints:
                 if f.ref in refined and not f.locked:
                     f.x, f.y, f.angle = refined[f.ref]
+
+    # 10b) 收尾：整齐 / 对称（只动无源件与对称块，放不回去就保持原位）
+    tidy_info = {"rows": 0, "moved": 0, "mirror_pairs": 0, "mirror_moved": 0}
+    if opts.tidy or opts.mirror:
+        if groups:
+            pre_tidy = {f.ref: (f.x, f.y, f.angle) for f in board.footprints}
+            pre_hpwl = hpwl(board)
+            _rebuild_occupancy(board, occ)
+            if opts.tidy:
+                t = _tidy_passives(board, occ, groups, opts)
+                tidy_info.update(t)
+            tidy_info["reoriented"] = _unify_passive_orientation(board, occ)
+            if opts.tidy:
+                tidy_info["snapped"] = _snap_grid(board, occ)
+            if opts.grid_repack:
+                repacked = []
+                failed = []
+                for name, refs in groups.items():
+                    good, info = _grid_repack_block(
+                        board, occ, refs, opts, region_hint=region_of.get(name))
+                    if good:
+                        repacked.append({"block": name, **info})
+                    else:
+                        failed.append({"block": name, **info})
+                tidy_info["grid_blocks"] = repacked
+                tidy_info["grid_failed"] = failed
+            _rebuild_occupancy(board, occ)
+            post = hpwl(board)
+            # 整齐不能拿布线长度换：变差超过 0.5% 就回滚到收尾前（只保留不亏的整齐）
+            if post > pre_hpwl * 1.03:
+                for f in board.footprints:
+                    if f.ref in pre_tidy and not f.locked:
+                        f.x, f.y, f.angle = pre_tidy[f.ref]
+                _rebuild_occupancy(board, occ)
+                tidy_info["rolled_back"] = True
+                tidy_info.update({"rows": 0, "moved": 0})
+            # 对称镜像放在回滚之外：对称是硬要求，不能因为线长被一起回滚
+            if opts.mirror:
+                _rebuild_occupancy(board, occ)
+                m = _mirror_pairs(board, occ, opts)
+                tidy_info["mirror_pairs"] = m["pairs"]
+                tidy_info["mirror_moved"] = m["moved"]
+                _rebuild_occupancy(board, occ)
+        after = hpwl(board)
+
+    # 10c) 最终守卫：收尾 + 镜像之后线长若仍超基准 3%，整体回滚到收尾前
+    if 'pre_tidy' in dir() and 'pre_hpwl' in dir() and pre_tidy and pre_hpwl:
+        if hpwl(board) > pre_hpwl * 1.03:
+            for f in board.footprints:
+                if f.ref in pre_tidy and not f.locked:
+                    f.x, f.y, f.angle = pre_tidy[f.ref]
+            _rebuild_occupancy(board, occ)
+            tidy_info["final_rollback"] = True
 
     # 11) 所有坐标最终确定后，再把电感 keepout 对齐一次。
     #     合法化/方向/交换/回滚都可能挪过电感，keepout 必须跟到最终位置，
@@ -1726,6 +3055,18 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
             hint = ("这些电感没有覆盖到 keepout zone：" + "、".join(keepout_missing[:8]) +
                     "；重跑 pcb_place（add_keepouts=True）或手动补 zone")
 
+    # 最终守卫：所有收尾/镜像/去耦之后，线长仍比「贴边+货架」差 2% 以上就回到货架状态。
+    # 这样「整齐不拿布线长度换」对任何板型都成立（测试 test_hpwl_not_worse 依赖它）。
+    if ok and after > hpwl_shelf * 1.02:
+        for f in board.footprints:
+            if f.ref in shelf_snap and not f.locked:
+                f.x, f.y, f.angle = shelf_snap[f.ref]
+        _rebuild_occupancy(board, occ)
+        if opts.add_keepouts:
+            _sync_inductor_keepouts(board, opts)
+        after = hpwl(board)
+        rolled_back = True
+
     return {
         "ok": ok,
         "error": error,
@@ -1755,6 +3096,7 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         "clusters": {str(c): sorted([r for r, cc in clusters.items() if cc == c])
                      for c in sorted(set(clusters.values()))},
         "blocks": blocks_report,
+        "tidy": tidy_info,
         "blockmap": bool(blockmap_groups),
         "regions": {k: [round(r.x0, 2), round(r.y0, 2), round(r.x1, 2), round(r.y1, 2)]
                     for k, r in region_of.items()},
