@@ -548,3 +548,34 @@ class GridIndex:
                     seen.add((a, b))
                     if boxes[a].intersects(boxes[b]):
                         yield (a, b)
+
+
+def rounded_rect(w: float, h: float, radius: float, segments: int = 6) -> list[tuple[float, float]]:
+    """返回带圆角的矩形轮廓（CCW，首点不重复）。
+
+    radius <= 0 时退回普通矩形；radius 会被夹到 min(w,h)/2。
+    手册第 45 章：板框默认圆角，防崩边/割线/划伤。
+    """
+    w, h = float(w), float(h)
+    r = max(0.0, min(float(radius), min(w, h) / 2.0 - 1e-6))
+    if r <= 1e-9:
+        return [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+    out: list[tuple[float, float]] = []
+    # 左下 -> 右下 -> 右上 -> 左上，逆时针
+    for cx, cy, a0, a1 in (
+        (r, r, 180.0, 270.0),
+        (w - r, r, 270.0, 360.0),
+        (w - r, h - r, 0.0, 90.0),
+        (r, h - r, 90.0, 180.0),
+    ):
+        for i in range(segments + 1):
+            a = math.radians(a0 + (a1 - a0) * i / segments)
+            out.append((round(cx + r * math.cos(a), 6), round(cy + r * math.sin(a), 6)))
+    # 去掉相邻重复点
+    dedup = []
+    for p in out:
+        if not dedup or distance(p, dedup[-1]) > 1e-6:
+            dedup.append(p)
+    if len(dedup) > 1 and distance(dedup[0], dedup[-1]) <= 1e-6:
+        dedup.pop()
+    return dedup

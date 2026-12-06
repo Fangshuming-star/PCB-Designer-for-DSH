@@ -11,7 +11,7 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 
 ## 0. 在 DSH 里怎么用（插件版）
 
-本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 20 个 `pcb_*` 工具，直接调用即可，
+本技能随 **dsh-pcb-forge** 插件一起分发，插件已注册 21 个 `pcb_*` 工具，直接调用即可，
 **不需要**你在终端里敲 `python -m pcbforge`：
 
 | 工具 | 作用 |
@@ -31,9 +31,18 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 | `pcb_export` | KiCad / epcb / Gerber / BOM+CPL |
 | `pcb_review` | 三评审（init / merge / checklist） |
 | `pcb_team` | **多子智能体**：plan 规划审查 / review 三独立评审 / status |
+| `pcb_edit` | 人工微调：move/rotate/lock/unlock/list（移动后清旧铜） |
 | `pcb_gate` | P0–P9 门控 |
 | `pcb_rulebook` | 手册检索 / 整章 / 签收（需 `PCB_FORGE_RULEBOOK`） |
 | `pcb_gateway` / `pcb_eda` | 嘉立创EDA 联调 / 原理图落图 / KiCad 导入 / 截图 |
+
+### 0.0.1 EDA 选择与资源释放
+
+- **默认不自动打开嘉立创**。用户明确说“用嘉立创/立创EDA”才调用 `pcb_gateway` / `pcb_eda`；
+  否则只产出 KiCad / Gerber / BOM，不把工作流绑定到 JLC。
+- 可用 `PCB_FORGE_EDA_BACKEND=auto|jlc|none` 标记选择；`none` 时禁止调用 EDA 工具。
+- 浏览器/EDA 页面用完立即关闭对应 tab；不要长期驻留多个测试工程，避免串工程/占内存。
+- 测试工程用一次即删；不要给用户生成一堆 `PCBForge-*` 项目。
 
 ### 0.0 强制多子智能体流程（新任务第一步）
 

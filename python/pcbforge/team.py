@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import audit, footprints, review, util
+from . import audit, design_audit, footprints, review, util
 from .project import Project
 
 SCHEMA = "pcbforge/team/1"
@@ -53,6 +53,13 @@ CRITICS = {
         "title": "布线与 DRC 审查",
         "prompt": "prompts/router.md",
         "focus": "checks/route.json、route-progress.json、drc.json；检查失败网络是否留铜、进度是否真实、DRC error 分类、GND 铺铜",
+    },
+    # 独立手册代理：不参与选型，只核对 datasheet / 封装 / 引脚 / 推荐布局。
+    # 对应原始 resource 的 BOM Reviewer / Schematic Plan Reviewer 职责拆分。
+    "datasheet": {
+        "title": "器件手册与封装核对",
+        "prompt": "prompts/datasheet-analyst.md",
+        "focus": "datasheets/manifest.json、parts.csv、footprints/；逐颗核对 mpn、封装、引脚数/脚序、极限参数、推荐布局；缺手册/封装不符必须 error",
     },
 }
 
@@ -132,6 +139,19 @@ def _findings(p: Project, integrated: bool) -> list[dict]:
         finds.append({"id": "datasheet_missing", "severity": "error",
                       "msg": "datasheets/manifest.json 为空：关键器件没有手册证据",
                       "evidence": "datasheets/manifest.json"})
+    # 工程习惯/可制造性/可调试：无源同向、接口集中、调试点、圆角、功率回路、过孔载流…
+    try:
+        eng = design_audit.design_audit(b)
+        for c in eng.get("checks") or []:
+            if c.get("ok"):
+                continue
+            finds.append({"id": "engineering_" + str(c.get("id")),
+                          "severity": c.get("severity") or "warn",
+                          "ref": "-", "msg": c.get("msg") or "",
+                          "evidence": c.get("evidence") or "checks/design.json"})
+    except Exception as e:  # noqa: BLE001
+        finds.append({"id": "engineering_audit_error", "severity": "warn",
+                      "msg": f"工程规范审计异常：{e}", "evidence": ""})
     return finds
 
 

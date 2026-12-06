@@ -475,6 +475,14 @@ def _gate_p6(p: Project) -> GateResult:
             checks.append(GateCheck("routing_crossings", True,
                                     f"提示：网络包络内无关器件 {routing.get('total')} 颗（越少越好）",
                                     "checks/place.json"))
+        design = place.get("design") or {}
+        bad_design = [c for c in (design.get("checks") or [])
+                      if not c.get("ok") and c.get("severity") == "error"]
+        if design:
+            checks.append(GateCheck("engineering_rules", not bad_design,
+                                    "工程规范通过" if not bad_design else
+                                    "；".join(str(c.get("msg")) for c in bad_design[:4]),
+                                    "checks/place.json"))
     else:
         checks.append(GateCheck("place_report", False, "缺 checks/place.json", ""))
     ok = all(c.ok for c in checks)
@@ -503,6 +511,15 @@ def _gate_p8(p: Project) -> GateResult:
     if drc:
         checks.append(GateCheck("drc_clean", (drc.get("counts") or {}).get("error", 1) == 0,
                                 drc.get("summary", ""), "checks/drc.json"))
+    design = p.read_json("checks/design.json", None)
+    checks.append(GateCheck("design_present", bool(design), "checks/design.json", "checks/design.json"))
+    if design:
+        bad = [c for c in (design.get("checks") or [])
+               if not c.get("ok") and c.get("severity") == "error"]
+        checks.append(GateCheck("engineering_rules", not bad,
+                                "工程规范通过" if not bad else
+                                "；".join(str(c.get("msg")) for c in bad[:4]),
+                                "checks/design.json"))
     for role in ("pcb", "manufacturing", "project"):
         rv = p.read_json(f"reviews/{role}.json", None)
         ok = bool(rv) and rv.get("verdict") == "pass"

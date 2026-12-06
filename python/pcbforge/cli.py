@@ -14,7 +14,7 @@ import os
 import sys
 from typing import Any
 
-from . import (dfm, drc, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
+from . import (design_audit, dfm, drc, edit as edit_mod, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
                netlist, place, policy, pour, render, report, review, route, rules, stackup,
                util, yamlish)
 from .project import PHASES, Project, create_project
@@ -184,8 +184,13 @@ def cmd_board(args) -> int:
     w, h = _mm(size[0]), _mm(size[1])
     if w <= 1 or h <= 1:
         w, h = place.suggest_board_size(b, None, margin=3.0)
-    b.outline = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
-    b.corners_radius = float(mech.get("corner_radius") or 0.0)
+    # 手册第 45 章：板框默认圆角，防打样崩边/装配割线/划伤。
+    # 未显式给 corner_radius 时默认 1.0 mm；异形板仍走人工 outline。
+    radius = _mm(mech.get("corner_radius"), 1.0)
+    if radius <= 0:
+        radius = 1.0
+    b.outline = geom.rounded_rect(w, h, radius)
+    b.corners_radius = radius
     # 安装孔
     if mech.get("mounting", "4×M3"):
         inset = 3.0
@@ -290,6 +295,8 @@ def cmd_place(args) -> int:
     audit = layout_audit(b)
     rep["barriers"] = audit.get("barriers") or []
     rep["routing"] = audit.get("routing") or {}
+    eng = design_audit.design_audit(b)
+    rep["design"] = eng
     util.write_json(p.path("checks", "place.json"), rep)
     g = p.gate("P6")
     if g.ok and p.phase in ("P0", "P1", "P2", "P3", "P4", "P5"):
@@ -299,10 +306,11 @@ def cmd_place(args) -> int:
                                                    "overlaps", "decoupled", "relocated", "outside",
                                                    "unplaced", "connector_edges", "keepouts",
                                                    "keepout_conflicts", "density", "blockmap",
-                                                   "cleared_routing", "attempts", "barriers", "routing")},
+                                                   "cleared_routing", "attempts", "barriers", "routing",
+                                                   "design")},
           "layout_audit": {k: audit.get(k) for k in ("ok", "counts", "density", "outside",
                                                     "unplaced", "overlaps", "connectors",
-                                                    "barriers", "routing",
+                                                    "barriers", "routing", "design",
                                                     "inductor_missing_keepout", "issues")},
           "gate": g.as_dict()})
     return 0 if (rep.get("ok") and g.ok) else 1
@@ -564,6 +572,9 @@ def cmd_drc(args) -> int:
     res = drc.run(b, rs, netlist=nl, parts=parts,
                   waivers=(p.read_spec().get("waivers") or []))
     util.write_json(p.path("checks", "drc.json"), res)
+    # 工程规范审计（不是 DRC 电气违规；布局/工艺/可调试习惯）
+    eng = design_audit.design_audit(b)
+    util.write_json(p.path("checks", "design.json"), eng)
     # DFM 一并算
     d = dfm.dfm_summary(b, rs)
     cost = dfm.cost_estimate(b, rs, qty=int((p.read_spec().get("cost") or {}).get("qty") or 5))
@@ -574,6 +585,8 @@ def cmd_drc(args) -> int:
     report.write_reports(p, b, res, route=route_st, place=place_st, dfm=d,
                          reviews=p.read_json("reviews/merged.json", None))
     out = {"ok": res["ok"], "drc": {"counts": res["counts"], "summary": res["summary"]},
+           "design": {"ok": eng.get("ok"), "counts": eng.get("counts"),
+                      "summary": eng.get("summary")},
            "dfm": {"ok": d["ok"], "min_track": d["min_track_mm"],
                    "min_pad_clearance": d["min_pad_clearance_mm"]},
            "report": p.path("reports", "last.md")}
@@ -837,19 +850,26 @@ def cmd_panel(args) -> int:
     route_progress = p.read_json("checks/route-progress.json", None) or {}
     route_last = p.read_json("checks/route.json", None) or {}
     layout_audit = None
+    eng_audit = None
     if board is not None:
         try:
             from .audit import layout_audit as _audit
             layout_audit = _audit(board)
         except Exception:  # noqa: BLE001
             layout_audit = None
+        try:
+            eng_audit = design_audit.design_audit(board)
+        except Exception:  # noqa: BLE001
+            eng_audit = None
     result = {
         "ok": True, "project": p.name, "root": p.root, "phase": p.phase,
+        "eda_backend": os.environ.get("PCB_FORGE_EDA_BACKEND", "auto"),
         "gates": gates, "failing_gates": failing, "stats": stats, "size": size,
         "size_source": size_source,
         "outline": [[round(x, 3), round(y, 3)] for x, y in (board.outline if board else [])],
         "footprints": fps, "drc": drc, "renders": renders, "actions": actions,
         "layout_audit": layout_audit,
+        "design_audit": eng_audit,
         "policy": active_policy,
         "policy_summary": scored.get("summary") or {},
         "policy_queue": (scored.get("queue") or [])[:120],
@@ -987,6 +1007,21 @@ def cmd_team(args) -> int:
             res = {"ok": False, "error": f"未知 team 动作：{action}"}
     except Exception as e:  # noqa: BLE001
         res = {"ok": False, "error": f"team {action} 异常：{e}"}
+    _out(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_edit(args) -> int:
+    """人工微调单颗器件：move/rotate/lock/unlock/list。"""
+    try:
+        res = edit_mod.edit(
+            args.project, args.action, ref=args.ref or "",
+            x=args.x, y=args.y, angle=args.angle,
+            locked=getattr(args, "lock", None),
+            clear_routing=not getattr(args, "keep_routing", False),
+        )
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "error": f"edit 异常：{e}"}
     _out(res)
     return 0 if res.get("ok") else 1
 
@@ -1179,6 +1214,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--integrated", action="store_true",
                    help="目标是集成 MCU（例如 STC32G LQFP48），用于检查 J2 核心板座是否该删")
     p.set_defaults(func=cmd_team)
+
+    p = sub.add_parser("edit", help="人工微调器件（move/rotate/lock/unlock/list）")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["move", "rotate", "lock", "unlock", "list"])
+    p.add_argument("project", nargs="?", default=".", help="pcbforge 工程目录")
+    p.add_argument("--ref", default="")
+    p.add_argument("--x", type=float, default=None)
+    p.add_argument("--y", type=float, default=None)
+    p.add_argument("--angle", type=float, default=None)
+    p.add_argument("--lock", dest="lock", action="store_true", default=None)
+    p.add_argument("--keep-routing", dest="keep_routing", action="store_true")
+    p.set_defaults(func=cmd_edit)
 
     p = sub.add_parser("report", help="生成报告"); p.add_argument("project")
     p.set_defaults(func=cmd_report)

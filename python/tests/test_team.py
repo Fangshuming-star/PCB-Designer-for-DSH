@@ -38,7 +38,7 @@ class TestTeam(unittest.TestCase):
         self.assertEqual(kinds, {"reviewer", "critic"})
         roles = {t["role"] for t in res["tasks"]}
         self.assertTrue({"pcb", "manufacturing", "project"} <= roles)
-        self.assertTrue({"requirements", "layout", "routing"} <= roles)
+        self.assertTrue({"requirements", "layout", "routing", "datasheet"} <= roles)
         self.assertTrue(os.path.exists(os.path.join(root, "reviews", "pcb.json")))
         self.assertTrue(os.path.exists(os.path.join(root, "checks", "team-plan.json")))
 

@@ -4,6 +4,20 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] — 2026-12-06
+
+### Added — 工程规范检查（用户实战清单）
+- 新增 `python/pcbforge/design_audit.py`：无源器件同向/对齐、接口集中、复位/BOOT/测试点、
+  板框圆角、模拟/功率隔离、Buck 电源回路、大电流过孔、散热铜、H 桥对称、返修间隙。
+  结果写 `checks/design.json`，P6/P8 纳入 fail-closed（debug 缺项为 error）。
+- `pcb_board` 默认生成 **R=1.0 mm 圆角板框**（spec 可覆盖）；`geom.rounded_rect` 可复用。
+- `pcb_team` 增加独立 **datasheet 规划审查角色**；选型仍由总 AI 负责，手册/封装/脚序由独立子代理核对。
+- SKILL/`docs/ENGINEERING-RULES.md` 固化：EDA 可切换、浏览器/EDA 页面用后关闭、接口集中、
+  阻容同向、45° 走线、过孔载流、标准封装优先、调试/测试点、圆角板框、对称布局。
+- 新增 `pcb_edit`：人工 move/rotate/lock/unlock/list，移动后清旧铜并做板内/重叠复核；
+  先 `pcb_place` 出草稿，再手动挪关键器件/接口，`pcb_render` 确认后 `pcb_route`。
+- 测试：Python **172 项**；21 个工具。
+
 ## [1.5.0] — 2026-12-06
 
 ### Added — 插件内 PCB 检查 AI / 多子智能体
