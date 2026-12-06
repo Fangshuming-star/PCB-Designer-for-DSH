@@ -69,6 +69,12 @@ WANT = {
     "sch_PrimitiveWire": ["create", "getAllPrimitiveId"],
     "sch_SourcePrimitiveComponent": ["add"],
     "sch_SourcePrimitiveWire": ["add"],
+    "pcb_PrimitiveComponent": ["create", "modify", "getAll", "get"],
+    "pcb_PrimitiveLine": ["create", "getAll", "delete"],
+    "pcb_PrimitiveVia": ["create"],
+    "pcb_Document": ["save", "importChanges", "getAll"],
+    "dmt_Pcb": ["createPcb", "getPcbInfo"],
+    "dmt_Board": ["createBoard"],
 }
 
 JS_CAPABILITIES = r"""
@@ -83,6 +89,9 @@ for (const m of Object.keys(want)) {
 }
 const has = (m, fn) => !!(eda && eda[m] && typeof eda[m][fn] === "function");
 out.caps.canvas_api = has("sch_PrimitiveComponent", "create") && has("sch_PrimitiveWire", "create");
+out.caps.pcb_canvas_api = has("pcb_PrimitiveComponent", "create") && has("pcb_PrimitiveLine", "create") && has("pcb_PrimitiveVia", "create") && has("pcb_Document", "save");
+out.caps.pcb_import_changes = has("pcb_Document", "importChanges");
+out.caps.pcb_create = has("dmt_Pcb", "createPcb");
 out.caps.source_api = has("sch_SourcePrimitiveComponent", "add") && has("sch_SourcePrimitiveWire", "add");
 out.caps.component_pins = has("sch_PrimitiveComponent", "getAllPinsByPrimitiveId");
 out.caps.save = has("sch_Document", "save");
@@ -1806,3 +1815,187 @@ def invoke_external(namespace: str, api: str, args: list | None = None,
                     yes: bool = False) -> dict:
     res = bridge.call_external(namespace, api, args or [], yes=yes)
     return res
+
+
+# --------------------------------------------------------------------------- #
+# 直接在 JLC PCB 编辑器里落板：建 PCB → 从原理图导入网表/器件 → 改坐标 → 画板框/走线/过孔
+# --------------------------------------------------------------------------- #
+JS_DRAW_PCB = r"""
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const out = {ok: false, steps: [], missing: [], errors: []};
+try {
+  if (__PROJECT__) {
+    try { await eda.dmt_Project.openProject(__PROJECT__); await sleep(1500); }
+    catch (e) { out.errors.push('openProject: ' + String(e)); }
+  }
+  const pcbUuid = await eda.dmt_Pcb.createPcb();
+  out.pcbUuid = pcbUuid || null;
+  if (!pcbUuid) { out.error = 'createPcb_returned_undefined'; return out; }
+  await sleep(1500);
+  // 不强行 dmt_Board.createBoard：free PCB + importChanges(schUuid) 已可用，
+  // 避免在用户工程里留下多余 Board。
+  try { await eda.dmt_EditorControl.openDocument(pcbUuid); } catch (e) { out.errors.push('openDocument: ' + String(e)); }
+  await sleep(1500);
+  try {
+    out.imported = await eda.pcb_Document.importChanges(__SCH__);
+  } catch (e) { out.errors.push('importChanges: ' + String(e)); }
+  await sleep(1200);
+
+  // 1) 器件坐标/角度
+  let comps = [];
+  try { comps = await eda.pcb_PrimitiveComponent.getAll(); } catch (e) { out.errors.push('getAllComponents: ' + String(e)); }
+  const byRef = {};
+  for (const c of (comps || [])) {
+    try { byRef[c.getState_Designator()] = c; } catch (e) {}
+  }
+  out.components = Object.keys(byRef).length;
+  out.placed = 0;
+  for (const t of __COMPONENTS__) {
+    const c = byRef[t.ref];
+    if (!c) { out.missing.push(t.ref); continue; }
+    try {
+      await eda.pcb_PrimitiveComponent.modify(c, {
+        x: t.x, y: t.y, rotation: t.angle || 0,
+        layer: t.top === false ? 2 : 1, designator: t.ref,
+      });
+      out.placed += 1;
+    } catch (e) { out.errors.push(t.ref + ': ' + String(e)); }
+  }
+
+  // 2) 板框：先清掉已有 BoardOutline 线，再画闭合多段线
+  try {
+    const old = await eda.pcb_PrimitiveLine.getAll(undefined, 11);
+    const ids = (old || []).map(x => x.getState_PrimitiveId());
+    if (ids.length) await eda.pcb_PrimitiveLine.delete(ids);
+  } catch (e) { out.errors.push('clearOutline: ' + String(e)); }
+  let outlineN = 0;
+  for (const s of __OUTLINE__) {
+    try {
+      await eda.pcb_PrimitiveLine.create('', 11, s[0], s[1], s[2], s[3], s[4] || 6);
+      outlineN += 1;
+    } catch (e) { out.errors.push('outline: ' + String(e)); }
+  }
+  out.outlineSegments = outlineN;
+
+  // 3) 走线（net 名必须与原理图导入的网表一致）
+  let trackN = 0;
+  for (const t of __TRACKS__) {
+    try {
+      await eda.pcb_PrimitiveLine.create(t.net || '', t.layer, t.x1, t.y1, t.x2, t.y2, t.width);
+      trackN += 1;
+    } catch (e) { out.errors.push('track ' + (t.net || '') + ': ' + String(e)); }
+  }
+  out.tracks = trackN;
+
+  // 4) 过孔
+  let viaN = 0;
+  for (const v of __VIAS__) {
+    try {
+      await eda.pcb_PrimitiveVia.create(v.net || '', v.x, v.y, v.drill, v.size);
+      viaN += 1;
+    } catch (e) { out.errors.push('via ' + (v.net || '') + ': ' + String(e)); }
+  }
+  out.vias = viaN;
+
+  try { out.saved = await eda.pcb_Document.save(); } catch (e) { out.errors.push('save: ' + String(e)); }
+  out.ok = out.placed > 0 || out.tracks > 0 || out.vias > 0;
+} catch (e) {
+  out.error = String(e);
+}
+return out;
+"""
+
+
+def _mm_to_pcb(v: float) -> float:
+    """JLC PCB API 的坐标/线宽单位是 mil。"""
+    return round(float(v) * 39.37007874015748, 3)
+
+
+def draw_pcb(project_dir: str | None, *, yes: bool = False, schematic_uuid: str = "",
+             launch_eda: bool = False) -> dict:
+    """直接在嘉立创 PCB 编辑器里建板/放器件/画走线/过孔，不生成 KiCad 导入包。
+
+    前提：JLC 原理图已经由 `eda.schematic` 落图，PCB 从该原理图 importChanges
+    得到网表与器件，再按 board.json 的坐标/走线/过孔逐项写入 JLC。
+    """
+    from . import footprints
+    from .project import Project
+    p = Project(project_dir)
+    lib = footprints.builtin()
+    lib.load_dir(p.path("footprints"))
+    b = p.read_board(lib)
+    if b is None:
+        return {"ok": False, "error": "缺 board.json，先跑 pcb_board"}
+    # 必须用“当前打开的 JLC 工程”，不能拿缓存的旧工程 UUID 去 openProject：
+    # 缓存工程可能已被清理/换团队，openProject 失败后 createPcb 会返回 undefined。
+    cur = project_summary(project_dir)
+    if not cur.get("ok"):
+        return {"ok": False, "error": "当前 JLC 没有打开工程；先在 JLC 打开目标工程",
+                "next": ["打开 JLC 工程/原理图页后重试",
+                         "本命令直接写当前 JLC PCB，不导入 KiCad"]}
+    proj = (cur.get("project") or {}).get("uuid") or ""
+    schematics = cur.get("schematics") or []
+    sch = schematic_uuid or ((schematics[0] or {}).get("uuid") if schematics else "")
+    if not sch:
+        return {"ok": False, "error": "当前 JLC 工程没有原理图；先 pcb_eda schematic yes=true",
+                "next": ["pcb_eda action=schematic yes=true"]}
+    components = []
+    for f in b.footprints:
+        components.append({
+            "ref": f.ref,
+            "x": _mm_to_pcb(f.x),
+            "y": _mm_to_pcb(f.y),
+            "angle": round(float(f.angle or 0), 2),
+            "top": str(getattr(f, "side", "top")) != "bottom",
+        })
+    outline = []
+    pts = list(b.outline or [])
+    for i in range(len(pts)):
+        a, c = pts[i], pts[(i + 1) % len(pts)]
+        outline.append([_mm_to_pcb(a[0]), _mm_to_pcb(a[1]),
+                        _mm_to_pcb(c[0]), _mm_to_pcb(c[1]), _mm_to_pcb(0.15)])
+    tracks = []
+    for t in b.tracks:
+        layer = 1 if str(t.layer).upper().startswith(("F", "TOP")) else 2
+        for i in range(len(t.points) - 1):
+            a, c = t.points[i], t.points[i + 1]
+            if abs(a[0] - c[0]) < 1e-9 and abs(a[1] - c[1]) < 1e-9:
+                continue
+            tracks.append({"net": t.net, "layer": layer,
+                           "x1": _mm_to_pcb(a[0]), "y1": _mm_to_pcb(a[1]),
+                           "x2": _mm_to_pcb(c[0]), "y2": _mm_to_pcb(c[1]),
+                           "width": _mm_to_pcb(t.width)})
+    vias = [{"net": v.net, "x": _mm_to_pcb(v.x), "y": _mm_to_pcb(v.y),
+             "drill": _mm_to_pcb(v.drill), "size": _mm_to_pcb(v.size)}
+            for v in b.vias]
+    plan = {"ok": True, "dry_run": True, "yes_required": True,
+            "schematic_uuid": sch, "project_uuid": proj or None,
+            "components": len(components), "outline_segments": len(outline),
+            "tracks": len(tracks), "vias": len(vias),
+            "units": "mil", "note": "直接写入 JLC PCB，不生成/导入 KiCad 包",
+            "next": ["确认后加 yes；会在当前 JLC 工程新建 PCB 并 importChanges"]}
+    if not yes:
+        return plan
+    ens = bridge.ensure(project=_abs_project(project_dir), launch_eda=launch_eda)
+    if not ens.get("ready"):
+        return {"ok": False, "error": ens.get("error") or "EDA 未连接", **plan}
+    caps = _capabilities()
+    caps_map = caps.get("caps") or {}
+    if not caps_map.get("pcb_canvas_api"):
+        return {"ok": False, "needs_probe": True,
+                "error": "当前 EDA 缺少 PCB 原生写入 API（pcb_PrimitiveComponent/Line/Via/Document.save）",
+                "capabilities": caps_map, "plan": plan}
+    if not caps_map.get("pcb_import_changes"):
+        return {"ok": False, "needs_probe": True,
+                "error": "当前 EDA 缺少 pcb_Document.importChanges，无法从原理图取网表",
+                "capabilities": caps_map, "plan": plan}
+    code = _render(JS_DRAW_PCB, project=proj, sch=sch, components=components,
+                   outline=outline, tracks=tracks, vias=vias)
+    res = _tokens_exec(code, timeout=180)
+    result = res.get("result") or {}
+    result.update({"ok": bool(result.get("ok")), "dry_run": False,
+                   "schema": SCHEMA, "schematic_uuid": sch,
+                   "planned": plan, "units": "mil"})
+    result["shot"] = shot(_abs_project(project_dir), name="eda-draw-pcb.png")
+    util.write_json(p.path("checks", "eda-pcb.json"), result)
+    return result

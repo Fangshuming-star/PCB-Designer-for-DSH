@@ -2,7 +2,7 @@
   "name": "dsh-pcb-forge",
   "version": "1.5.2",
   "type": "module",
-  "description": "PCB Forge for DeepSeek Harness: JLC EDA schematic placement + full PCB import, auto-placement, A* routing, ground pour, 76-rule DRC/DFM, engineering audit, multi-agent task tree, P0-P9 gates and graphical workbench. Ships 21 pcb_* tools.",
+  "description": "PCB Forge for DeepSeek Harness: JLC EDA schematic placement + native PCB drawing (create PCB, importChanges, place/modify components, outline/tracks/vias), auto-placement, A* routing, ground pour, DRC/DFM, engineering audit, multi-agent task tree, P0-P9 gates and workbench. Ships 21 pcb_* tools.",
   "author": "pcb-forge contributors",
   "license": "MIT",
   "homepage": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH#readme",

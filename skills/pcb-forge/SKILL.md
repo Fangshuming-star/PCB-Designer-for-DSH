@@ -1,6 +1,6 @@
 ---
 name: pcb-forge
-description: 在嘉立创EDA专业版（EasyEDA Pro）生态里从需求走到可投产 Gerber 的 PCB 自动绘制智能体：需求分块 → 选型契约 → 数据手册 → 原理图/网表 → 封装核对 → 自动布局 → 自动布线（A*+rip-up+细间距降宽）→ GND 铺铜/缝合孔 → DRC/DFM → 三评审 → 冻结出图（KiCad / EasyEDA / Gerber / BOM+CPL）。用户要在嘉立创EDA 里画原理图/PCB、把网表落图、做布局布线、查 DRC/DFM、出 Gerber、或要求「按规则手册严格检查」时用。含 JLC 原理图落图 + 完整 PCB 导入、P0–P9 门控、多子智能体任务树、工程规范审计、21 个 pcb_* 工具、12 个角色提示词与图形化工作台。
+description: 在嘉立创EDA专业版（EasyEDA Pro）生态里从需求走到可投产 Gerber 的 PCB 自动绘制智能体：需求分块 → 选型契约 → 数据手册 → 原理图/网表 → 封装核对 → 自动布局 → 自动布线（A*+rip-up+细间距降宽）→ GND 铺铜/缝合孔 → DRC/DFM → 三评审 → 冻结出图（KiCad / EasyEDA / Gerber / BOM+CPL）。用户要在嘉立创EDA 里画原理图/PCB、把网表落图、做布局布线、查 DRC/DFM、出 Gerber、或要求「按规则手册严格检查」时用。含 JLC 原理图落图 + JLC 原生 PCB 直画、P0–P9 门控、多子智能体任务树、工程规范审计、21 个 pcb_* 工具、12 个角色提示词与图形化工作台。
 whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM；或在嘉立创EDA 上把原理图变成板；或要求按《PCB Layout 设计规则手册》逐条检查、要三评审证据、要可复现的冻结包。不用于纯 KiCad 原生工程（那走 kicad 技能）；原理图/PCB 都在嘉立创 EDA 时优先用本技能。
 ---
 
@@ -47,10 +47,11 @@ whenToUse: 用户要画/改 PCB、做布局布线、出 Gerber/BOM、查 DRC/DFM
 ### 0.0.2 JLC 主工作流（原理图 + PCB 都在嘉立创）
 
 1. `pcb_eda action=schematic yes=true`：把网表/器件/短线落到 JLC 原理图；`project` 复核图页。
-2. 本地 `pcb_board/place/route/pour/drc` 只做**规划与校验**；不要把它当最终画布。
-3. `pcb_eda action=import-board yes=true`：把完整 PCB（器件/走线/过孔/板框）导入 JLC PCB 编辑器。
-4. `pcb_eda action=shot` 截图；用户在 JLC 里看/改，改完再 `pcb_eda action=project` 读回。
-5. 若用户要“全程在 JLC”，优先 JLC 编辑器，不要先让用户去 KiCad。
+2. 本地 `pcb_board/place/route/pour/drc` 只做**规划与校验**；最终画布是 JLC。
+3. `pcb_eda action=draw-pcb yes=true`：在当前 JLC 工程里**新建 PCB**，`importChanges` 从原理图取器件/网表，
+   再按 board.json 直接改坐标、画板框、走线、过孔（JLC 原生 PCB 图元，不走 KiCad 导入）。
+4. `pcb_eda action=shot` 截图；用户在 JLC 里看/改，改完再 `project` 读回。
+5. **禁止**把 `import-board` 当主流程；它只是旧版兜底，不是“在嘉立创里画”。
 
 ### 0.0.3 嘉立创扩展适配
 

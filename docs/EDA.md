@@ -300,13 +300,16 @@ status/project/shot 的数据形状与空文档诊断。
 ```text
 pcb_eda action=schematic yes=true     # 器件/网标/短线落到 JLC 原理图
 pcb_eda action=project                 # 读回图页/器件
-pcb_eda action=import-board yes=true  # 本地 board.json → KiCad PCB zip → JLC PCB
+pcb_eda action=draw-pcb yes=true      # 当前 JLC 工程内新建 PCB，原生图元直画
 pcb_eda action=shot                   # 截 JLC 画布
 ```
 
-- `import-board` 生成 `checks/eda-board/<project>.kicad_pcb` 和 zip，走官方
-  `sys_FileManager.importProjectByProjectFile`；导入后完整 PCB 可在 JLC 中编辑。
+- `draw-pcb` 必须先打开 JLC 目标工程；先 `dmt_Pcb.createPcb`，打开 PCB 后
+  `pcb_Document.importChanges` 从当前 JLC 原理图取器件/网表，再用
+  `pcb_PrimitiveComponent.modify` / `pcb_PrimitiveLine.create` / `pcb_PrimitiveVia.create`
+  直接写坐标、板框、走线、过孔，最后 `pcb_Document.save`。
 - 本地 `pcb_board/place/route/pour/drc` 是**规划与校验**，不是最终画布；最终以 JLC 为准。
+- `import-board` 仅保留为旧版兜底；用户明确说“不要导入”时禁止使用。
 - 默认 dry-run；`yes=true` 才写 JLC。测试工程用 `pcb_eda action=cleanup` 清掉。
 
 ## 嘉立创扩展生态（EDA Agent Connector / 橡皮筋 / 原理图助手 / 电子工具箱）
