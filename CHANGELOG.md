@@ -4,6 +4,25 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.4] — 2026-12-06
+
+### Fixed — 面板按钮「点了没反应」的三个真因
+
+1. **bridge-server.mjs 没随包分发**：`scripts/` 不在 `files` 里，运行时只能向上遍历，
+   结果命中了 `python/tests/_tmp/...` 下的测试夹具副本（不存在的路径），bridge 永远起不来。
+   → 现在把 `scripts/bridge-server.mjs` 打进包，并加 `_tmp/tests/tmp` 到目录跳过名单。
+2. **依赖 `ws` 缺失**：bridge 脚本 `import ws` 直接 ERR_MODULE_NOT_FOUND。
+   → 增加 `dependencies.ws` + `bundledDependencies`，`scripts/node_modules/ws` 随包分发。
+3. **失败没有可见反馈**：客户端 `getJson` 在 `ok:false` 时抛错，但错误只在「总览」渲染。
+   → 面板顶部新增**常驻动作条**：执行中显示任务名，成功后显示结果摘要，失败显示红色错误，
+   任何按钮点下去都有反馈；动作期间 `busy` 也会禁用同类按钮。
+
+### Verified
+
+- `python -m pcbforge eda status` → `bridge.port=49620, status=ok`（此前是 `port=null, down`）；
+- 自带 bridge 可直接 `node scripts/bridge-server.mjs` 启动（端口 49620–49629 自动探测）；
+- 仍是 `ok=false + error=bridge 就绪但没检测到 EDA 客户端连接`（需要在嘉立创里装 Run API Gateway 并允许外部交互）。
+
 ## [1.6.3] — 2026-12-06
 
 ### Added — 块级阵列基准板（可复现验收）

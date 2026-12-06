@@ -198,6 +198,7 @@ def health() -> dict:
 # --------------------------------------------------------------------------- #
 _SKIP_DIRS = {
     "node_modules", ".git", "__pycache__", ".venv", "venv", "env", "dist", "build",
+    "_tmp", "tests", "tmp",  # 测试夹具里的副本不是正式脚本
     "$recycle.bin", "system volume information", "windows", "winsxs", "cache.x64.3",
     "cache.model.2", "appdata", "programdata", ".cache", ".npm", ".pnpm-store",
 }

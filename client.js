@@ -113,6 +113,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState(null)
       const [err, setErr] = useState(null)
       const [busy, setBusy] = useState('')
+      const [last, setLast] = useState(null)
       const [tick, setTick] = useState(0)
       const [view, setView] = useState('composite')
       const load = useCallback(async () => {
@@ -131,6 +132,7 @@ window.__ModuleLoader__.load({
       }, [load])
       const run = useCallback(async (task, extra) => {
         setBusy(task)
+        setLast({ task, ok: null, msg: `正在执行 ${task}…` })
         try {
           const data = await getJson('/api/pcb-forge/run', {
             method: 'POST',
@@ -138,10 +140,16 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ task, project: state?.root, ...(extra || {}) }),
           })
           setTick((n) => n + 1)
+          const brief = data && (data.error || data.hint || data.summary || data.message)
+            || (data && data.ok === false ? '失败' : '完成')
+          setLast({ task, ok: data ? data.ok !== false : true, msg: `${task}：${String(brief).slice(0, 300)}` })
+          setErr(null)
           void load()
           return data
         } catch (e) {
-          setErr(String(e && e.message ? e.message : e))
+          const msg = String(e && e.message ? e.message : e)
+          setErr(msg)
+          setLast({ task, ok: false, msg: `${task} 失败：${msg}` })
           return null
         } finally {
           setBusy('')
@@ -159,7 +167,7 @@ window.__ModuleLoader__.load({
           setErr(String(e && e.message ? e.message : e))
         }
       }, [state?.root])
-      return { state, err, busy, view, setView, load, run, cancel, tick }
+      return { state, err, busy, last, view, setView, load, run, cancel, tick }
     }
 
     function Svg({ html, height }) {
@@ -696,6 +704,14 @@ window.__ModuleLoader__.load({
       const drcCount = s.drc?.counts?.error ?? s.drc?.counts?.warn ?? 0
       const counts = { drc: drcCount || '' }
       return h('div', { style: S.root },
+        (p.busy || p.last || p.err)
+          ? h('div', { style: { ...S.sec, borderColor: (p.err || (p.last && p.last.ok === false)) ? '#7d2f2f' : (p.busy ? '#4a6a8a' : '#2f5d3a') } },
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                h('span', { style: { fontWeight: 700 } },
+                  p.busy ? `执行中：${p.busy}` : (p.err || (p.last && p.last.ok === false) ? '动作失败' : '已完成')),
+                p.last && !p.busy ? h('span', { style: S.muted }, String(p.last.msg || '')) : null),
+              p.err ? h('div', { style: S.err }, String(p.err)) : null)
+          : null,
         h('div', { style: S.hdr },
           h('div', null,
             h('div', { style: S.title }, 'PCB Forge'),

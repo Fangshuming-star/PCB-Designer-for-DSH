@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "type": "module",
   "description": "PCB Forge for DeepSeek Harness: JLC EDA native direct drawing (schematic placement + PCB built straight from board.json: library parts, pad nets, outline, tracks, vias, read-back verification) + JLC 45° autoRouting via start/poll; combo workflow, multi-agent task tree, engineering audit, P0-P9 gates. Ships 21 pcb_* tools.",
   "author": "pcb-forge contributors",
@@ -37,6 +37,7 @@
   },
   "files": [
     "plugin",
+    "scripts/bridge-server.mjs",
     "lib",
     "client.js",
     "python/pcbforge",
@@ -57,7 +58,8 @@
     "LICENSE",
     "!python/**/__pycache__",
     "!python/**/*.pyc",
-    "!python/tests/_tmp"
+    "!python/tests/_tmp",
+    "scripts/node_modules/ws"
   ],
   "dsh": {
     "id": "pcb-forge",
@@ -79,5 +81,11 @@
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node --test tests/"
-  }
+  },
+  "dependencies": {
+    "ws": "8.18.0"
+  },
+  "bundledDependencies": [
+    "ws"
+  ]
 }
