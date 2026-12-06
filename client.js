@@ -316,20 +316,47 @@ window.__ModuleLoader__.load({
     }
 
     function Actions({ actions }) {
-      const all = actions || []
-      const last = all.length ? all[all.length - 1] : null
-      const running = last && last.phase === 'start' ? last : null
-      const list = all.filter((a) => a.phase !== 'start').slice(-12).reverse()
-      const elapsed = running ? Math.max(0, Math.round((Date.now() - new Date(running.ts).getTime()) / 1000)) : 0
+      const [open, setOpen] = useState({})
+      const all = (actions || []).slice().reverse()
+      const running = all.find((a) => a.phase === 'start')
+      const list = all.filter((a) => a.phase !== 'start')
+      const row = (a, i) => {
+        const key = `${a.ts}-${i}`
+        const isOpen = !!open[key]
+        const ok = a.ok !== false
+        return h('div', { key, style: { ...S.item, borderLeftColor: ok ? C.pass : C.fail } },
+          h('div', {
+            style: { ...S.row, cursor: 'pointer' },
+            onClick: () => setOpen((o) => ({ ...o, [key]: !o[key] })),
+          },
+            h('span', { style: S.mono }, `${isOpen ? '▾' : '▸'} ${new Date(a.ts).toLocaleTimeString()} · ${a.tool}`),
+            h('span', { style: S.mono }, `${a.ms == null ? '—' : a.ms + ' ms'}`),
+            h('span', { style: { ...S.chip, color: ok ? C.pass : C.fail } }, ok ? 'ok' : '失败')),
+          h('div', { style: S.muted },
+            ok ? prettyArgs(a.args) : `失败：${a.error || '（旧记录没有错误原因）'}`),
+          isOpen ? h('div', { style: { ...S.mono, marginTop: 4, whiteSpace: 'pre-wrap' } },
+            `args: ${JSON.stringify(a.args || {}, null, 1)}\n`
+            + (a.error ? `error: ${a.error}\n` : '')
+            + (a.hint ? `hint: ${a.hint}` : '')) : null)
+      }
       return h('div', { style: S.sec },
-        h('div', { style: S.secT }, 'AI 动作'),
+        h('div', { style: S.secT },
+          h('span', null, `AI 动作 ${list.length}`),
+          h('span', { style: S.muted }, '点一行展开参数/错误')),
         running ? h('div', { style: { ...S.item, borderLeftColor: C.run } },
-          h('div', { style: S.mono }, `进行中 · ${running.tool} · ${elapsed}s`),
-          h('div', { style: S.muted }, JSON.stringify(running.args || {}))) : null,
-        list.length === 0 && !running ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）') :
-          list.map((a, i) => h('div', { key: i, style: { ...S.item, borderLeftColor: a.ok ? C.pass : C.fail } },
-            h('div', { style: S.mono }, `${new Date(a.ts).toLocaleTimeString()} · ${a.tool} · ${a.ms} ms`),
-            h('div', { style: S.muted }, a.ok ? 'ok' : `失败：${a.error || ''}`))))
+          h('div', { style: S.mono }, `进行中 · ${running.tool}`),
+          h('div', { style: S.muted }, prettyArgs(running.args))) : null,
+        list.length === 0 && !running
+          ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）')
+          : list.map(row))
+    }
+
+    function prettyArgs(args) {
+      if (!args || typeof args !== 'object') return ''
+      const skip = new Set(['project'])
+      return Object.keys(args).filter((k) => !skip.has(k))
+        .map((k) => `${k}=${typeof args[k] === 'object' ? JSON.stringify(args[k]) : String(args[k])}`)
+        .join(' · ').slice(0, 220)
     }
 
     function ReorderList({ items, labels, onChange, accent }) {
@@ -607,6 +634,28 @@ window.__ModuleLoader__.load({
         h('div', { style: S.muted }, 'external 为空时只能按菜单手动操作；插件不伪造调用。'))
     }
 
+    function FallbackTree({ tasks }) {
+      if (!tasks || tasks.length === 0) {
+        return h('div', { style: S.muted },
+          '还没有任务树；先在对话里跑 pcb_team action=plan（规划审查 4 角色）或 action=review（三评审）。')
+      }
+      const groups = {}
+      for (const t of tasks) {
+        const kind = t.kind || 'task'
+        groups[kind] = groups[kind] || []
+        groups[kind].push(t)
+      }
+      return h('div', null, Object.keys(groups).map((kind) => h('div', { key: kind, style: { marginBottom: 8 } },
+        h('div', { style: { ...S.secT, fontSize: 11 } }, `${kind === 'plan' ? '规划审查' : kind === 'review' ? '独立评审' : kind} · ${groups[kind].length}`),
+        groups[kind].map((t) => h('div', { key: (t.name || '') + (t.role || ''), style: { ...S.item, marginLeft: 10 } },
+          h('div', { style: S.row },
+            h(StatusDot, { status: t.status || (t.ok === false ? 'fail' : 'pass') }),
+            h('b', null, t.title || t.name || t.role || '任务'),
+            h('span', { style: S.mono }, t.role || ''),
+            t.ms != null ? h('span', { style: S.mono }, `${t.ms} ms`) : null),
+          h('div', { style: S.muted }, String(t.output || t.summary || '').slice(0, 400)))))))
+    }
+
     function TeamPanel({ state, p }) {
       const team = state.team || {}
       const tree = team.tree
@@ -619,7 +668,7 @@ window.__ModuleLoader__.load({
               h('span', { style: { ...S.chip, color: team.merged?.ok ? C.pass : C.blocked } },
                 `评审 ${team.merged?.ok ? 'pass' : '未通过/未合并'}`),
               h('button', { style: S.btn, onClick: () => void p.run('team-status'), disabled: !!p.busy }, '刷新任务树'))),
-          tree ? h(TaskNode, { node: tree }) : h('div', { style: S.muted }, '还没有任务树；先在对话里跑 pcb_team action=plan。')),
+          tree ? h(TaskNode, { node: tree }) : h(FallbackTree, { tasks })),
         h('div', { style: S.sec },
           h('div', { style: S.secT }, `子任务 ${tasks.length}`),
           h('div', { style: S.muted }, '规划审查：requirements / layout / routing / datasheet；独立评审：pcb / manufacturing / project。'),

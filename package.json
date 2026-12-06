@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.6.4",
+  "version": "1.6.5",
   "type": "module",
   "description": "PCB Forge for DeepSeek Harness: JLC EDA native direct drawing (schematic placement + PCB built straight from board.json: library parts, pad nets, outline, tracks, vias, read-back verification) + JLC 45° autoRouting via start/poll; combo workflow, multi-agent task tree, engineering audit, P0-P9 gates. Ships 21 pcb_* tools.",
   "author": "pcb-forge contributors",

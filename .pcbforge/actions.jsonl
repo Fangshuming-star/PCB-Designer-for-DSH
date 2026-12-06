@@ -30,3 +30,5 @@
 {"ts":"2026-12-06T11:45:15.229Z","tool":"pcb_status","phase":"start","args":{"project":"."}}
 {"ts":"2026-12-06T12:14:11.380Z","tool":"pcb_status","phase":"end","args":{"project":"."},"ok":false,"ms":4,"error":"未找到 Python 3。装 Python 3.10+ 并保证 python/python3 在 PATH，或设置环境变量 PCB_FORGE_PYTHON 指向解释器。"}
 {"ts":"2026-12-06T12:14:11.376Z","tool":"pcb_status","phase":"start","args":{"project":"."}}
+{"ts":"2026-12-06T12:20:34.114Z","tool":"pcb_status","phase":"start","args":{"project":"."}}
+{"ts":"2026-12-06T12:20:34.118Z","tool":"pcb_status","phase":"end","args":{"project":"."},"ok":false,"ms":4,"error":"未找到 Python 3。装 Python 3.10+ 并保证 python/python3 在 PATH，或设置环境变量 PCB_FORGE_PYTHON 指向解释器。","hint":null}

@@ -4,6 +4,21 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.5] — 2026-12-06
+
+### Changed — 动作与任务从「平铺列表」变「可展开的树」
+
+- **AI 动作**：每条记录可点击展开，显示 `args` 全量、`error`、`hint`；
+  失败原因不再空白——服务端现在按 `error(字符串/对象) → hint → 明确兜底文案` 三级取值，
+  旧记录也会显式提示「旧记录没有错误原因」，不再只有 `失败:`。
+- **任务树**：没有 `checks/team.json` 时，也会把 `team.tasks` 按
+  `规划审查 / 独立评审 → 角色 → 子任务` 组织成树（状态点 + 角色 + 耗时 + 产出摘要），
+  不再是一行行平铺文本。
+
+### Fixed
+
+- `appendAction` 的 end 记录新增 `hint` 字段，面板能直接显示「下一步该怎么办」。
+
 ## [1.6.4] — 2026-12-06
 
 ### Fixed — 面板按钮「点了没反应」的三个真因
