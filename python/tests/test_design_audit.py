@@ -70,3 +70,73 @@ class TestDesignAudit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRulePolicy(unittest.TestCase):
+    """2026-12-06 用户规范清单：条目必须进 error 门禁，而不是只提示。"""
+
+    def test_policy_covers_all_checks(self):
+        ids = {c["id"] for c in _all_checks()}
+        for cid in ids:
+            self.assertIn(cid, design_audit.RULE_POLICY, cid)
+
+    def test_passive_alignment_promoted_to_error(self):
+        b = make_board()
+        # 大量斜放，必定触发
+        for i in range(10):
+            b.add_footprint(f"R{10 + i}", "R_0402", 5 + i, 40, angle=45, lib=LIB)
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "passive_alignment")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["severity"], "error")
+        self.assertIn("布局-1", c["rule"])
+        self.assertFalse(a["ok"])
+
+    def test_track_angle_right_angles_error(self):
+        b = make_board()
+        b.tracks.append(model.Track(net="A", layer="F.Cu", width=0.25,
+                                    points=[(1, 1), (5, 1), (5, 5)]))  # 90°
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "track_angle_style")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["severity"], "error")
+
+    def test_silk_over_pad(self):
+        b = make_board()
+        pad = b.fp("R1").place_pads()[0]
+        b.texts.append(model.BoardText(text="R1", layer="F.Silkscreen",
+                                       x=pad.x, y=pad.y, size=0.8))
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "silk_over_pad")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["severity"], "error")
+
+    def test_power_test_points(self):
+        b = make_board()
+        b.nets = {"5V": 2, "3V3": 2}
+        b.fp("R1").pads = {"1": "5V", "2": "GND"}
+        b.fp("R2").pads = {"1": "3V3", "2": "GND"}
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "power_test_points")
+        self.assertFalse(c["ok"])
+        self.assertIn("5V", c["msg"])
+        b.add_footprint("TP1", "TP-1.5", 2, 2, lib=LIB)
+        b.fp("TP1").pads = {"1": "5V"}
+        b.add_footprint("TP2", "TP-1.5", 4, 2, lib=LIB)
+        b.fp("TP2").pads = {"1": "3V3"}
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "power_test_points")
+        self.assertTrue(c["ok"])
+
+    def test_footprint_library_flags_custom(self):
+        b = make_board()
+        b.footprints[0].fp = "MY-CUSTOM-FP"
+        a = design_audit.design_audit(b)
+        c = next(x for x in a["checks"] if x["id"] == "footprint_library")
+        self.assertIn("MY-CUSTOM-FP", " ".join(str(c["msg"]).split()))
+
+
+def _all_checks():
+    b = make_board()
+    return design_audit.design_audit(b)["checks"]
+

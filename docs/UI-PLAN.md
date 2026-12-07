@@ -1,4 +1,4 @@
-﻿# PCB Forge 交互面板（UI 方案）
+# PCB Forge 交互面板（UI 方案）
 
 > **状态（v1.6.0）**：左侧导航「PCB Forge」整页已实现。**首屏改为 GitHub 贡献样式热力图**
 > （周列 × 星期行、5 级色阶，数据来自 `/api/pcb-forge/state` 的 `activity` 字段）；
@@ -95,7 +95,7 @@
 - Host 路由：`curl http://127.0.0.1:55494/pcb-forge/api/state?project=...` 返回 JSON；
 - 客户端：`/dsh-client/<package>/client.js` 可加载、无 console 错误；
 - 面板：在 DSH 右侧栏打开 PCB tab，逐块核对（截图留档）；
-- 回归：`node --test tests/*.test.mjs`、`node scripts/check.mjs`、`cd python && python3 -m unittest discover -s tests`。
+- 回归：`node --test tests/*.test.mjs`、`node scripts/check.mjs`、`cd python && python3 -m unittest discover -s tests`（296 项）。
 
 ## 八、边界
 

@@ -398,6 +398,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState(null)
       const [err, setErr] = useState(null)
       const [busy, setBusy] = useState('')
+      const [last, setLast] = useState(null)
       const [tick, setTick] = useState(0)
       const [view, setView] = useState('composite')
       const load = useCallback(async () => {
@@ -416,6 +417,7 @@ window.__ModuleLoader__.load({
       }, [load])
       const run = useCallback(async (task, extra) => {
         setBusy(task)
+        setLast({ task, ok: null, msg: `正在执行 ${task}…` })
         try {
           const data = await getJson('/api/pcb-forge/run', {
             method: 'POST',
@@ -423,10 +425,16 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ task, project: state?.root, ...(extra || {}) }),
           })
           setTick((n) => n + 1)
+          const brief = data && (data.error || data.hint || data.summary || data.message)
+            || (data && data.ok === false ? '失败' : '完成')
+          setLast({ task, ok: data ? data.ok !== false : true, msg: `${task}：${String(brief).slice(0, 300)}` })
+          setErr(null)
           void load()
           return data
         } catch (e) {
-          setErr(String(e && e.message ? e.message : e))
+          const msg = String(e && e.message ? e.message : e)
+          setErr(msg)
+          setLast({ task, ok: false, msg: `${task} 失败：${msg}` })
           return null
         } finally {
           setBusy('')
@@ -444,7 +452,7 @@ window.__ModuleLoader__.load({
           setErr(String(e && e.message ? e.message : e))
         }
       }, [state?.root])
-      return { state, err, busy, view, setView, load, run, cancel, tick }
+      return { state, err, busy, last, view, setView, load, run, cancel, tick }
     }
 
     function Svg({ html, height }) {
@@ -696,20 +704,47 @@ window.__ModuleLoader__.load({
     }
 
     function Actions({ actions }) {
-      const all = actions || []
-      const last = all.length ? all[all.length - 1] : null
-      const running = last && last.phase === 'start' ? last : null
-      const list = all.filter((a) => a.phase !== 'start').slice(-12).reverse()
-      const elapsed = running ? Math.max(0, Math.round((Date.now() - new Date(running.ts).getTime()) / 1000)) : 0
+      const [open, setOpen] = useState({})
+      const all = (actions || []).slice().reverse()
+      const running = all.find((a) => a.phase === 'start')
+      const list = all.filter((a) => a.phase !== 'start')
+      const row = (a, i) => {
+        const key = `${a.ts}-${i}`
+        const isOpen = !!open[key]
+        const ok = a.ok !== false
+        return h('div', { key, style: { ...S.item, borderLeftColor: ok ? C.pass : C.fail } },
+          h('div', {
+            style: { ...S.row, cursor: 'pointer' },
+            onClick: () => setOpen((o) => ({ ...o, [key]: !o[key] })),
+          },
+            h('span', { style: S.mono }, `${isOpen ? '▾' : '▸'} ${new Date(a.ts).toLocaleTimeString()} · ${a.tool}`),
+            h('span', { style: S.mono }, `${a.ms == null ? '—' : a.ms + ' ms'}`),
+            h('span', { style: { ...S.chip, color: ok ? C.pass : C.fail } }, ok ? 'ok' : '失败')),
+          h('div', { style: S.muted },
+            ok ? prettyArgs(a.args) : `失败：${a.error || '（旧记录没有错误原因）'}`),
+          isOpen ? h('div', { style: { ...S.mono, marginTop: 4, whiteSpace: 'pre-wrap' } },
+            `args: ${JSON.stringify(a.args || {}, null, 1)}\n`
+            + (a.error ? `error: ${a.error}\n` : '')
+            + (a.hint ? `hint: ${a.hint}` : '')) : null)
+      }
       return h('div', { style: S.sec },
-        h('div', { style: S.secT }, 'AI 动作'),
+        h('div', { style: S.secT },
+          h('span', null, `AI 动作 ${list.length}`),
+          h('span', { style: S.muted }, '点一行展开参数/错误')),
         running ? h('div', { style: { ...S.item, borderLeftColor: C.run } },
-          h('div', { style: S.mono }, `进行中 · ${running.tool} · ${elapsed}s`),
-          h('div', { style: S.muted }, JSON.stringify(running.args || {}))) : null,
-        list.length === 0 && !running ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）') :
-          list.map((a, i) => h('div', { key: i, style: { ...S.item, borderLeftColor: a.ok ? C.pass : C.fail } },
-            h('div', { style: S.mono }, `${new Date(a.ts).toLocaleTimeString()} · ${a.tool} · ${a.ms} ms`),
-            h('div', { style: S.muted }, a.ok ? 'ok' : `失败：${a.error || ''}`))))
+          h('div', { style: S.mono }, `进行中 · ${running.tool}`),
+          h('div', { style: S.muted }, prettyArgs(running.args))) : null,
+        list.length === 0 && !running
+          ? h('div', { style: S.muted }, '还没有动作记录（跑一次 pcb_* 工具后出现）')
+          : list.map(row))
+    }
+
+    function prettyArgs(args) {
+      if (!args || typeof args !== 'object') return ''
+      const skip = new Set(['project'])
+      return Object.keys(args).filter((k) => !skip.has(k))
+        .map((k) => `${k}=${typeof args[k] === 'object' ? JSON.stringify(args[k]) : String(args[k])}`)
+        .join(' · ').slice(0, 220)
     }
 
     function ReorderList({ items, labels, onChange, accent }) {
@@ -922,6 +957,14 @@ window.__ModuleLoader__.load({
           h('span', { style: { ...S.chip, color: callable.length ? C.pass : C.blocked } }, `可直接调用 ${callable.length}`),
           h('span', { style: S.muted }, 'EDA Agent / 橡皮筋 / 原理图助手 / 电子工具箱 / API Gateway')),
         h('div', { style: S.row },
+          h('span', { style: S.muted }, '默认 EDA：'),
+          h('button', { style: (st.backend === 'jlc') ? S.btnPri : S.btn, onClick: () => void p.run('eda-config', { backend: 'jlc' }), disabled: !!p.busy }, '嘉立创'),
+          h('button', { style: (st.backend === 'kicad') ? S.btnPri : S.btn, onClick: () => void p.run('eda-config', { backend: 'kicad' }), disabled: !!p.busy }, '本地 KiCad'),
+          h('button', { style: (st.backend === 'none') ? S.btnPri : S.btn, onClick: () => void p.run('eda-config', { backend: 'none' }), disabled: !!p.busy }, '禁用联调'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-config', { auto_close: true }), disabled: !!p.busy }, '用完回收'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-config', { auto_close: false }), disabled: !!p.busy }, '不回收'),
+          h('button', { style: S.btn, onClick: () => void p.run('eda-close'), disabled: !!p.busy }, '关 EDA 标签页')),
+        h('div', { style: S.row },
           h('button', { style: S.btnPri, onClick: () => void p.run('eda-status'), disabled: !!p.busy }, '检测 JLC'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-extensions'), disabled: !!p.busy }, '扩展能力'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-shot'), disabled: !!p.busy }, '截 JLC 画布')),
@@ -932,6 +975,7 @@ window.__ModuleLoader__.load({
           h('button', { style: S.btnPri, onClick: () => { if (window.confirm('在嘉立创画原理图+PCB，并跑原生 45° 自动布线？')) void p.run('eda-workflow', { mode: 'both', yes: true }) }, disabled: !!p.busy }, '原理图+PCB')),
         h('div', { style: S.row },
           h('button', { style: S.btn, onClick: () => void p.run('eda-draw-pcb'), disabled: !!p.busy }, '直接画 PCB（预览）'),
+          h('button', { style: S.btnPri, onClick: () => { if (window.confirm('在嘉立创里原生直画这块板？（新建 PCB，摆库器件+挂网络+画板框/走线/过孔，不导入 KiCad）')) void p.run('eda-draw-pcb', { yes: true }) }, disabled: !!p.busy }, p.busy === 'eda-draw-pcb' ? '直画中…' : '直接画到 JLC'),
           h('button', { style: S.btn, onClick: () => void p.run('eda-schematic'), disabled: !!p.busy }, '原理图计划'),
           h('button', { style: S.btn, onClick: () => { if (window.confirm('让嘉立创自己自动布局 + 45° 自动布线？')) void p.run('eda-jlc-auto', { yes: true }) }, disabled: !!p.busy }, 'JLC 自动布局/45°布线'),
           st.error ? h('span', { style: { ...S.muted, color: C.blocked } }, st.error) : null))
@@ -978,6 +1022,28 @@ window.__ModuleLoader__.load({
         h('div', { style: S.muted }, 'external 为空时只能按菜单手动操作；插件不伪造调用。'))
     }
 
+    function FallbackTree({ tasks }) {
+      if (!tasks || tasks.length === 0) {
+        return h('div', { style: S.muted },
+          '还没有任务树；先在对话里跑 pcb_team action=plan（规划审查 4 角色）或 action=review（三评审）。')
+      }
+      const groups = {}
+      for (const t of tasks) {
+        const kind = t.kind || 'task'
+        groups[kind] = groups[kind] || []
+        groups[kind].push(t)
+      }
+      return h('div', null, Object.keys(groups).map((kind) => h('div', { key: kind, style: { marginBottom: 8 } },
+        h('div', { style: { ...S.secT, fontSize: 11 } }, `${kind === 'plan' ? '规划审查' : kind === 'review' ? '独立评审' : kind} · ${groups[kind].length}`),
+        groups[kind].map((t) => h('div', { key: (t.name || '') + (t.role || ''), style: { ...S.item, marginLeft: 10 } },
+          h('div', { style: S.row },
+            h(StatusDot, { status: t.status || (t.ok === false ? 'fail' : 'pass') }),
+            h('b', null, t.title || t.name || t.role || '任务'),
+            h('span', { style: S.mono }, t.role || ''),
+            t.ms != null ? h('span', { style: S.mono }, `${t.ms} ms`) : null),
+          h('div', { style: S.muted }, String(t.output || t.summary || '').slice(0, 400)))))))
+    }
+
     function TeamPanel({ state, p }) {
       const team = state.team || {}
       const tree = team.tree
@@ -990,7 +1056,7 @@ window.__ModuleLoader__.load({
               h('span', { style: { ...S.chip, color: team.merged?.ok ? C.pass : C.blocked } },
                 `评审 ${team.merged?.ok ? 'pass' : '未通过/未合并'}`),
               h('button', { style: S.btn, onClick: () => void p.run('team-status'), disabled: !!p.busy }, '刷新任务树'))),
-          tree ? h(TaskNode, { node: tree }) : h('div', { style: S.muted }, '还没有任务树；先在对话里跑 pcb_team action=plan。')),
+          tree ? h(TaskNode, { node: tree }) : h(FallbackTree, { tasks })),
         h('div', { style: S.sec },
           h('div', { style: S.secT }, `子任务 ${tasks.length}`),
           h('div', { style: S.muted }, '规划审查：requirements / layout / routing / datasheet；独立评审：pcb / manufacturing / project。'),
@@ -1080,6 +1146,14 @@ window.__ModuleLoader__.load({
         : (s.heatmap && typeof s.heatmap === 'object' ? s.heatmap : null)
       const routeRunning = !!(s.route_progress && s.route_progress.running)
       return h('div', { style: S.root },
+        (p.busy || p.last || p.err)
+          ? h('div', { style: { ...S.sec, borderColor: (p.err || (p.last && p.last.ok === false)) ? '#7d2f2f' : (p.busy ? '#4a6a8a' : '#2f5d3a') } },
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                h('span', { style: { fontWeight: 700 } },
+                  p.busy ? `执行中：${p.busy}` : (p.err || (p.last && p.last.ok === false) ? '动作失败' : '已完成')),
+                p.last && !p.busy ? h('span', { style: S.muted }, String(p.last.msg || '')) : null),
+              p.err ? h('div', { style: S.err }, String(p.err)) : null)
+          : null,
         h('div', { style: S.hdr },
           h('div', { style: { minWidth: 0 } },
             h('div', { style: S.title }, 'PCB Forge'),

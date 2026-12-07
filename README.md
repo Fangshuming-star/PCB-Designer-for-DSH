@@ -61,8 +61,8 @@ DRC 0 error、导出 KiCad + Gerber + BOM/CPL、渲染三视图、生成 SHA-256
 
 ```bash
 cd python && python3 -m unittest discover -s tests    # Python 单测（296 项）
-node --test tests/*.test.mjs                   # 插件 JS 侧
-node scripts/check.mjs                         # 打包自检
+node --test tests/*.test.mjs                           # 插件 JS 侧
+node scripts/check.mjs                                 # 打包自检
 ```
 
 > Node 24 起 `node --test tests/` 不再接受目录参数，用 `tests/*.test.mjs` 或 `npm test`。
@@ -110,7 +110,7 @@ dsh-pcb-forge/
 ├── lib/index.js            # Host 插件：28 工具 + 技能 + 面板路由
 ├── client.js               # 左侧导航「PCB Forge」图形化工作台
 ├── python/pcbforge/        # 引擎（布局/布线/策略/DRC/铺铜/导出/门控/评审）
-├── python/tests/           # 176 项 Python 单测
+├── python/tests/           # 196 项 Python 单测
 ├── skills/pcb-forge/       # SKILL.md + prompts/ + docs/
 ├── locale/{en,zh}.json     # 插件标题/描述
 ├── docs/DETAIL.md          # 插件详情页

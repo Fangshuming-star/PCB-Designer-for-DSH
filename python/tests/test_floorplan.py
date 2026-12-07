@@ -4,8 +4,12 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -137,7 +141,7 @@ class TestCmdFloorplan(unittest.TestCase):
         return board
 
     def test_cmd_apply_writes_positions(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             self._project(tmp)
             args = argparse.Namespace(project=tmp, iters=1200, seed=0, margin=0.4,
                                       record=True, cancel_file="", apply=False)
@@ -166,18 +170,18 @@ class TestCmdFloorplan(unittest.TestCase):
                                 f"{f.ref} 应用后越界")
 
     def test_cmd_missing_modules(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             make_board().save(os.path.join(tmp, "board.json"))
             code = floorplan.cmd_floorplan(argparse.Namespace(project=tmp, iters=10))
             self.assertEqual(code, 2)
 
     def test_cmd_missing_board(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             code = floorplan.cmd_floorplan(argparse.Namespace(project=tmp, iters=10))
             self.assertEqual(code, 2)
 
     def test_cmd_no_outline(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             # 空板（无器件、无板框）：floorplan 没有可摆放对象 → 2
             model.Board(name="empty").save(os.path.join(tmp, "board.json"))
             write_modules(tmp)

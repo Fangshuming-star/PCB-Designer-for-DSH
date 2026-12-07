@@ -27,7 +27,7 @@
       },
       "description": {
         "en": "Draw real PCBs in DSH: netlist intake, policy-driven auto-placement and A* routing (methods, six-axis weights, net/placement order), ground pour, 76-rule DRC/DFM, KiCad/EasyEDA/Gerber export, plus a graphical left-nav workbench with network topology, DRC heat map, policy radar and live route progress.",
-        "zh": "在 DSH 里真正画 PCB：网表导入、策略驱动的自动布局与 A* 布线（方法/六轴权重/网络与器件顺序）、铺铜、76 条 DRC/DFM 检查，并导出 KiCad / 嘉立创EDA / Gerber；左侧导航图形化工作台含网络拓扑、DRC 热力、策略雷达与实时布线进度。19 个 pcb_* 工具 + 内置 Python 引擎。"
+        "zh": "在 DSH 里真正画 PCB：网表导入、功能块分区+块内阵列自动布局、A* 布线、铺铜、76 条 DRC/DFM 检查、工程规则审计，并导出 KiCad / 嘉立创EDA / Gerber；支持在嘉立创EDA专业版里原生直画（原理图落器件+网表读回、PCB 直建）与 45° 自动布线，21 个 pcb_* 工具 + P0–P9 门控 + 左侧图形化工作台。"
       },
       "icon": "https://raw.githubusercontent.com/Fangshuming-star/PCB-Designer-for-DSH/main/assets/icon-180.png",
       "author": "Fangshuming-star",
@@ -58,6 +58,42 @@
             "type": "git",
             "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
             "commit": "3c0e27e020abf799de8fe2fe8cc8c4e64fb1f13d"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
+        {
+          "version": "1.6.3",
+          "publishTimestamp": 1796557876,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
+            "commit": "a5c7b9cce7a1511388046349c337c35215628d7d"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
+        {
+          "version": "1.6.4",
+          "publishTimestamp": 1796559315,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
+            "commit": "16b797d47ccd410d0e8154694152572aef841e5c"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
+        {
+          "version": "1.6.5",
+          "publishTimestamp": 1796559648,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
+            "commit": "6fe14832a68aeae63b9c14b3062e7ce0345e0724"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"

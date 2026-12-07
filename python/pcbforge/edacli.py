@@ -198,6 +198,19 @@ def _spawn(argv: list[str], timeout_ms: int = DEFAULT_INVOKE_TIMEOUT_MS,
     所有失败都转成结构化结果（不抛异常）：命令行超长、找不到、超时、OSError。
     """
     argv = [str(a) for a in argv]
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt" and argv:
+        if argv[0].lower().endswith((".cmd", ".bat")):
+            # 批处理得由 cmd.exe 起；而且不能用 CREATE_NO_WINDOW——那样 cmd 的
+            # 初始化会失败（报「系统找不到指定的路径」）。用 STARTUPINFO 隐藏窗口。
+            comspec = os.environ.get("COMSPEC") or "cmd.exe"
+            argv = [comspec, "/d", "/c"] + argv
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+            si.wShowWindow = 0  # SW_HIDE
+            kwargs["startupinfo"] = si
+        else:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     t0 = time.perf_counter()
     total = sum(len(a) + 1 for a in argv)
     if total > MAX_COMMAND_LINE:
@@ -205,9 +218,6 @@ def _spawn(argv: list[str], timeout_ms: int = DEFAULT_INVOKE_TIMEOUT_MS,
                 "durationMs": _duration_ms(t0), "error_code": "ENAMETOOLONG",
                 "error": f"命令行长度 {total} 超过 ~{MAX_COMMAND_LINE} 上限：请改用 --code-file",
                 "hint": _diagnose("ENAMETOOLONG")}
-    kwargs: dict[str, Any] = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     run_kwargs: dict[str, Any] = dict(capture_output=True, text=True, encoding="utf-8",
                                       errors="replace",
                                       timeout=max(0.001, float(timeout_ms) / 1000.0), **kwargs)
@@ -318,6 +328,32 @@ def _argv_exists(argv: list[str]) -> bool:
     return os.path.isfile(head) or shutil.which(argv[0]) is not None
 
 
+def _split_command_line(text: str) -> list[str]:
+    """把「命令 + 参数」拆成 argv，按平台的引号规则处理空格路径。
+
+    Windows 上不能用 ``shlex.split(posix=True)``：它会把反斜杠当转义符吃掉
+    （``C:\\Users\\...`` 变成 ``C:Users...``）。但 ``posix=False`` 又会把引号
+    原样留在 token 里（``'C:\\a b\\python.exe'``），拿去做路径判断必然失败。
+    所以这里用 posix=False 拆分，再成对剥掉首尾引号。
+    """
+    if os.name != "nt":
+        try:
+            return shlex.split(text)
+        except ValueError:
+            return text.split()
+    try:
+        raw = shlex.split(text, posix=False)
+    except ValueError:
+        raw = text.split()
+    out: list[str] = []
+    for tok in raw:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "\"'":
+            tok = tok[1:-1]
+        if tok:
+            out.append(tok)
+    return out
+
+
 def _exe_argv(raw: str) -> list[str]:
     """把 ``PCB_FORGE_EDA_EXE`` 解析成 argv。
 
@@ -331,13 +367,15 @@ def _exe_argv(raw: str) -> list[str]:
         return []
     if os.path.isfile(text):
         return [os.path.abspath(os.path.expanduser(text))]
-    try:
-        parts = shlex.split(text, posix=(os.name != "nt"))
-    except ValueError:
-        parts = text.split()
+    parts = _split_command_line(text)
     if parts and _argv_exists(parts):
         # 不把 PATH 命令名替换成绝对路径：让 subprocess 按客户端机器的 PATH 解析，
-        # 也避免测试环境与真实环境不一致。
+        # 也避免测试环境与真实环境不一致。Windows 例外：CreateProcess 不查
+        # PATHEXT，光写 `lceda-pro` 会找不到 `lceda-pro.cmd`，必须先解析成路径。
+        if os.name == "nt" and not os.path.dirname(parts[0]):
+            found = shutil.which(parts[0])
+            if found:
+                parts = [found] + parts[1:]
         return parts
     return [text]
 
@@ -934,7 +972,9 @@ def _cmd_invoke(args, state: dict, project: str | None) -> None:
     elif code:
         cli += ["--code", str(code)]
     elif code_file:
-        cli += ["--code-file", util.to_posix(str(code_file))]
+        # 路径原样透传：Windows 上反斜杠路径 CLI 本来就认（_execute_steps 也这么传），
+        # 强行转成 `/` 反而会让回显/比对与用户给的不一致。
+        cli += ["--code-file", str(code_file)]
     else:
         cli += ["--code-file", "-"]
     if json_args is not None:
@@ -1510,7 +1550,7 @@ def _sch_steps(project: str, design: dict, args, state: dict) -> list[dict]:
 
     add("create-project", "create_project",
         _js(_JS_CREATE_PROJECT, FRIENDLY=friendly, NAME=safe,
-            DESC=f"PCB Forge 1.6.0 edacli 生成：{friendly}"),
+            DESC=f"PCB Forge 1.7.0 edacli 生成：{friendly}"),
         min(timeout_default, 180000))
     components = design["components"]
     grid = _sch_grid(len(components))

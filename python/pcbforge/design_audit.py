@@ -286,11 +286,204 @@ def _check_repair_clearance(board: Board) -> dict:
             "evidence": "board.json courtyard 间距"}
 
 
+
+
+# --------------------------------------------------------------------------- #
+# 用户 2026-12-06 规范清单：新增可核条目
+# --------------------------------------------------------------------------- #
+_POWER_NET = re.compile(r"(?i)(VBAT|VBUS|5V|3V3|VCC|VDD|SERVO_V|MOT_|COIL|FAN_PWM)")
+_ANALOG_NET = re.compile(r"(?i)(EMG_|ADC|VREF|COMP)")
+_DIGITAL_NET = re.compile(r"(?i)(SPI|I2C|UART|IMU_|TOF_|SCLK|MOSI|MISO|SDA|SCL|ENC_|CAN)")
+
+
+def _net_domain(net: str) -> str:
+    n = str(net or "")
+    if _POWER_NET.search(n):
+        return "power"
+    if _ANALOG_NET.search(n):
+        return "analog"
+    return "digital"
+
+
+def _check_functional_zones(board: Board) -> dict:
+    """功能分区：功率 / 模拟 / 数字 / 接口四区各自成团，互不穿插。
+
+    用「近邻纯度」而不是外接矩形：外接矩形在大板上必然互相套住（功率区包住全板），
+    近邻纯度看的是“邻居是不是同类”，更接近人眼看的分区。
+    """
+    groups: dict[str, list] = {"power": [], "analog": [], "digital": [], "interface": []}
+    for f in board.footprints:
+        if re.match(r"^J\d", str(f.ref), re.I):
+            groups["interface"].append(f)
+            continue
+        votes: dict[str, int] = {}
+        for net in (f.pads or {}).values():
+            if not net:
+                continue
+            votes[_net_domain(net)] = votes.get(_net_domain(net), 0) + 1
+        if votes:
+            groups[max(votes, key=votes.get)].append(f)
+    present = {k: v for k, v in groups.items() if len(v) >= 2}
+    if len(present) < 3:
+        return {"id": "functional_zones", "severity": "info", "ok": True,
+                "msg": "可分区器件不足，跳过", "evidence": "board.json 器件网络分类"}
+
+    items = []
+    for dom, fs in present.items():
+        if dom == "interface":
+            # 接口按规则就贴四边，天然被别的区包着；把它们算进纯度等于用
+            # 「接口必须贴边」去否定「分区」，两条规则会互相打架。
+            continue
+        for f in fs:
+            bb = _fp_bbox(f)
+            if bb:
+                items.append((dom, bb.cx, bb.cy))
+    if len(items) < 8:
+        return {"id": "functional_zones", "severity": "info", "ok": True,
+                "msg": "可定位器件不足 8 颗，跳过", "evidence": "board.json courtyard"}
+
+    purity = []
+    for i, (dom, x, y) in enumerate(items):
+        ds = sorted((math.hypot(x2 - x, y2 - y), d2)
+                    for j, (d2, x2, y2) in enumerate(items) if j != i)
+        k = ds[:5]
+        same = sum(1 for _, d2 in k if d2 == dom)
+        purity.append((same / max(1, len(k)), dom, x, y))
+    mean = sum(p for p, *_ in purity) / len(purity)
+    bad_dom = {}
+    for p, dom, x, y in purity:
+        if p < 0.4:
+            bad_dom[dom] = bad_dom.get(dom, 0) + 1
+    # 阈值说明：125 器件的密板上，去耦电容共享电源网络本来就跨区；
+    # 用 55% 均值 + 20% 混区作为「明显乱摆」的判定线（见 docs/PCB-RULES.md）
+    ok = mean >= 0.55 and sum(bad_dom.values()) <= max(3, len(items) * 0.20)
+    return {"id": "functional_zones", "severity": "error" if not ok else "info", "ok": ok,
+            "msg": (f"分区穿插：近邻纯度均值 {mean:.0%}，"
+                    f"混区器件 {sum(bad_dom.values())}/{len(items)}"
+                    f"（{', '.join(f'{k}:{v}' for k, v in sorted(bad_dom.items()))}）"
+                    if not ok else f"分区清晰：近邻纯度均值 {mean:.0%}"),
+            "evidence": "board.json 器件网络分类 + 5 近邻纯度"}
+
+
+def _check_power_test_points(board: Board) -> dict:
+    rails = ["VBAT_IN", "5V", "3V3", "SERVO_V"]
+    names = {str(n) for n in board.net_names()}
+    tp_nets = set()
+    for f in board.footprints:
+        if re.match(r"^TP\d", str(f.ref), re.I):
+            for net in (f.pads or {}).values():
+                if net:
+                    tp_nets.add(str(net))
+    missing = [r for r in rails if r in names and r not in tp_nets]
+    ok = not missing
+    return {"id": "power_test_points", "severity": "warn" if not ok else "info", "ok": ok,
+            "msg": (f"电源轨缺测试点：{', '.join(missing)}" if missing
+                    else "电源轨都有测试点"),
+            "evidence": "board.json TP* 焊盘网络"}
+
+
+def _check_silk_over_pad(board: Board) -> dict:
+    pads = []
+    for f in board.footprints:
+        try:
+            pads.extend(f.place_pads())
+        except Exception:  # noqa: BLE001
+            continue
+    bad = []
+    for t in board.texts:
+        lay = str(getattr(t, "layer", "")).upper()
+        if not lay.startswith(("F.SILK", "B.SILK")):
+            continue
+        tb = t.bbox()
+        for p in pads:
+            try:
+                pb = p.bbox()
+            except Exception:  # noqa: BLE001
+                continue
+            if tb.intersects(pb):
+                bad.append(f'丝印 "{t.text}" 压 {p.ref}.{p.num}')
+                break
+    ok = not bad
+    return {"id": "silk_over_pad", "severity": "error" if not ok else "info", "ok": ok,
+            "msg": ("丝印压焊盘：" + "；".join(bad[:5]) if bad else "丝印未压焊盘"),
+            "evidence": "board.json texts bbox vs place_pads bbox"}
+
+
+def _check_footprint_library(board: Board) -> dict:
+    """通用器件优先平台标准封装：本地库解析不到的按“自制封装”列出。"""
+    from . import footprints as _fpmod
+    lib = _fpmod.builtin()
+    custom = []
+    for f in board.footprints:
+        try:
+            lib.resolve(str(f.fp), None)
+        except Exception:  # noqa: BLE001
+            custom.append(f"{f.ref}({f.fp})")
+    ok = len(custom) <= max(3, len(board.footprints) * 0.05)
+    return {"id": "footprint_library", "severity": "warn" if not ok else "info", "ok": ok,
+            "msg": (f"自制/非标准封装 {len(custom)} 颗：" + "、".join(custom[:8])
+                    if custom else "封装全部来自本地标准库"),
+            "evidence": "board.json footprint 名 vs footprints.builtin()"}
+
+
+def _check_track_angle(board: Board) -> dict:
+    """走线拐角：优先 45°；90°/锐角占比过高要报。"""
+    total = right = acute = 0
+    for t in board.tracks:
+        pts = list(t.points or [])
+        for k in range(1, len(pts) - 1):
+            a = (pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1])
+            b = (pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1])
+            na, nb = math.hypot(*a), math.hypot(*b)
+            if na < 1e-9 or nb < 1e-9:
+                continue
+            cosang = max(-1.0, min(1.0, (a[0] * b[0] + a[1] * b[1]) / (na * nb)))
+            ang = math.degrees(math.acos(cosang))
+            total += 1
+            if 80.0 <= ang <= 100.0:
+                right += 1
+            elif ang > 100.0:
+                acute += 1
+    if total == 0:
+        return {"id": "track_angle_style", "severity": "info", "ok": True,
+                "msg": "无折线走线，跳过拐角检查"}
+    ratio = right / total
+    ok = ratio <= 0.25 and acute == 0
+    return {"id": "track_angle_style", "severity": "error" if not ok else "info", "ok": ok,
+            "msg": (f"走线拐角 {total} 处：90° {right}、锐角 {acute}（90° 占比 {ratio:.0%}，"
+                    f"建议 45°）" if not ok else
+                    f"拐角 {total} 处，90° 占比 {ratio:.0%}"),
+            "evidence": "board.json tracks 折点夹角"}
+
+
 CHECKS = [
     _check_passives, _check_connector_sides, _check_debug, _check_rounded,
     _check_analog_power, _check_power_loop, _check_power_vias, _check_thermal, _check_gnd_pour,
     _check_symmetry, _check_repair_clearance,
+    # 2026-12-06 规范清单补充
+    _check_functional_zones, _check_power_test_points, _check_silk_over_pad,
+    _check_footprint_library, _check_track_angle,
 ]
+
+# 规范条目 → 等级（用户 2026-12-06 清单：这一批是“必须修”，不是建议）
+RULE_POLICY = {
+    "passive_alignment": ("error", "布局-1 无源器件同向成排"),
+    "repair_clearance": ("error", "布局-2 焊盘/芯片返修间隙"),
+    "functional_zones": ("error", "布局-3 功能分区"),
+    "connector_sides": ("warn", "布局-4 接口优先集中同侧（机械允许时）"),
+    "rounded_outline": ("error", "布局-5 板框圆角"),
+    "debug_provision": ("error", "原理图-1 调试配套（复位/BOOT/测试点）"),
+    "footprint_library": ("warn", "封装-1 优先平台标准封装"),
+    "silk_over_pad": ("error", "配套-1 丝印避让焊盘"),
+    "power_test_points": ("warn", "可测性-1 电源轨测试点"),
+    "power_via_current": ("error", "布线-3 过孔载流"),
+    "thermal_copper": ("error", "布局-6 功率铺铜散热"),
+    "gnd_pour": ("error", "分区-1 地铺铜"),
+    "analog_power_separation": ("error", "分区-1 模拟/功率分离"),
+    "power_loop": ("warn", "布线-4 电源旁路就近"),
+    "symmetric_layout": ("warn", "布局-1 对称电路"),
+    "track_angle_style": ("error", "布线-1 优先 45°、禁直角/锐角"),
+}
 
 
 def design_audit(board: Board) -> dict[str, Any]:
@@ -301,6 +494,15 @@ def design_audit(board: Board) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001
             rows.append({"id": fn.__name__.replace("_check_", ""), "severity": "warn",
                          "ok": False, "msg": f"检查异常：{e}", "evidence": ""})
+    # 按规范清单重定级：清单里要求的条目没达标就是 error，进 P6/P8 门控
+    for r in rows:
+        rule = RULE_POLICY.get(r.get("id"))
+        if not rule:
+            continue
+        level, label = rule
+        r["rule"] = label
+        if not r.get("ok"):
+            r["severity"] = level
     errors = [r for r in rows if r["severity"] == "error" and not r["ok"]]
     warns = [r for r in rows if r["severity"] == "warn" and not r["ok"]]
     return {

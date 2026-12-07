@@ -19,8 +19,12 @@ import os
 import shlex
 import shutil
 import sys
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,6 +38,13 @@ FAKE_SCRIPT = '''import json
 import os
 import sys
 import time
+
+# 真实 CLI 是 Node，stdout 一律 UTF-8；显式对齐，别让 Windows 控制台代码页
+# （cp936）把中文错误信息写坏——父进程按 UTF-8 解码会得到 U+FFFD。
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+except Exception:  # pragma: no cover
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "_fake_spec.json"), encoding="utf-8") as fh:
@@ -269,12 +280,20 @@ class TestDiscover(unittest.TestCase):
 
     def test_env_var_can_be_a_path_command_name(self):
         """BUG 1：env 只写命令名（靠 PATH 解析）时也必须发现成功。"""
-        bin_dir = tempfile.mkdtemp(prefix="edacli-bin-")
+        bin_dir = _tmp.mkdtemp(prefix="edacli-bin-")
         self.addCleanup(shutil.rmtree, bin_dir, True)
         make_fake(bin_dir, doctor=doctor_ok())
-        wrapper = os.path.join(bin_dir, "lceda-pro")
-        write_text(wrapper, f"#!{sys.executable}\n" + FAKE_SCRIPT)
-        os.chmod(wrapper, 0o755)
+        # POSIX 用 shebang 脚本；Windows 不能直接跑无扩展名的 shebang 文件，
+        # 用一个 ``lceda-pro.cmd``（shutil.which 会按 PATHEXT 找到它），
+        # 这同时也是 Windows 用户把命令名挂上 PATH 的真实写法。
+        if os.name == "nt":
+            wrapper = os.path.join(bin_dir, "lceda-pro.cmd")
+            with open(wrapper, "w", encoding="utf-8", newline="\r\n") as fh:
+                fh.write('@echo off\n"{0}" "%~dp0_fake_eda.py" %*\n'.format(sys.executable))
+        else:
+            wrapper = os.path.join(bin_dir, "lceda-pro")
+            write_text(wrapper, f"#!{sys.executable}\n" + FAKE_SCRIPT)
+            os.chmod(wrapper, 0o755)
         old_path = os.environ.get("PATH", "")
         env = {"PATH": bin_dir + os.pathsep + old_path,
                "PCB_FORGE_EDA_EXE": "lceda-pro"}

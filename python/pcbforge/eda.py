@@ -31,7 +31,7 @@ import socket
 import time
 import zipfile
 
-from . import bridge, util
+from . import bridge, settings, util
 
 SCHEMA = "pcbforge/eda/1"
 SCHEMATIC_UNIT = "0.01inch (10mil)"
@@ -1933,13 +1933,15 @@ def _mm_to_pcb(v: float) -> float:
 
 
 def draw_pcb(project_dir: str | None, *, yes: bool = False, schematic_uuid: str = "",
-             launch_eda: bool = False) -> dict:
-    """直接在嘉立创 PCB 编辑器里建板/放器件/画走线/过孔，不生成 KiCad 导入包。
+             launch_eda: bool = False, pcb_uuid: str = "", with_copper: bool = False,
+             from_schematic: bool = False) -> dict:
+    """在嘉立创 PCB 编辑器里**原生直画**整块板（不走 KiCad 导入、不依赖 importChanges）。
 
-    前提：JLC 原理图已经由 `eda.schematic` 落图，PCB 从该原理图 importChanges
-    得到网表与器件，再按 board.json 的坐标/走线/过孔逐项写入 JLC。
+    实测链路（EDA V3.2.186）：打开/新建 PCB → 画板框 → 按 MPN 从元件库取器件摆到
+    board.json 坐标 → 逐焊盘挂网络 → 画走线/过孔 → save → 回读核对。
+    每个 /execute 都拆到 25 s 以内（桥固定 30 s 超时）。
     """
-    from . import footprints
+    from . import eda_build, footprints
     from .project import Project
     p = Project(project_dir)
     lib = footprints.builtin()
@@ -1947,160 +1949,314 @@ def draw_pcb(project_dir: str | None, *, yes: bool = False, schematic_uuid: str 
     b = p.read_board(lib)
     if b is None:
         return {"ok": False, "error": "缺 board.json，先跑 pcb_board"}
-    # 必须用“当前打开的 JLC 工程”，不能拿缓存的旧工程 UUID 去 openProject：
-    # 缓存工程可能已被清理/换团队，openProject 失败后 createPcb 会返回 undefined。
-    cur = project_summary(project_dir)
-    if not cur.get("ok"):
-        return {"ok": False, "error": "当前 JLC 没有打开工程；先在 JLC 打开目标工程",
-                "next": ["打开 JLC 工程/原理图页后重试",
-                         "本命令直接写当前 JLC PCB，不导入 KiCad"]}
-    proj = (cur.get("project") or {}).get("uuid") or ""
-    schematics = cur.get("schematics") or []
-    sch = schematic_uuid or ((schematics[0] or {}).get("uuid") if schematics else "")
-    if not sch:
-        return {"ok": False, "error": "当前 JLC 工程没有原理图；先 pcb_eda schematic yes=true",
-                "next": ["pcb_eda action=schematic yes=true"]}
-    components = []
-    for f in b.footprints:
-        components.append({
-            "ref": f.ref,
-            "x": _mm_to_pcb(f.x),
-            "y": _mm_to_pcb(f.y),
-            "angle": round(float(f.angle or 0), 2),
-            "top": str(getattr(f, "side", "top")) != "bottom",
-        })
-    outline = []
-    pts = list(b.outline or [])
-    for i in range(len(pts)):
-        a, c = pts[i], pts[(i + 1) % len(pts)]
-        outline.append([_mm_to_pcb(a[0]), _mm_to_pcb(a[1]),
-                        _mm_to_pcb(c[0]), _mm_to_pcb(c[1]), _mm_to_pcb(0.15)])
-    tracks = []
-    for t in b.tracks:
-        layer = 1 if str(t.layer).upper().startswith(("F", "TOP")) else 2
-        for i in range(len(t.points) - 1):
-            a, c = t.points[i], t.points[i + 1]
-            if abs(a[0] - c[0]) < 1e-9 and abs(a[1] - c[1]) < 1e-9:
-                continue
-            tracks.append({"net": t.net, "layer": layer,
-                           "x1": _mm_to_pcb(a[0]), "y1": _mm_to_pcb(a[1]),
-                           "x2": _mm_to_pcb(c[0]), "y2": _mm_to_pcb(c[1]),
-                           "width": _mm_to_pcb(t.width)})
-    vias = [{"net": v.net, "x": _mm_to_pcb(v.x), "y": _mm_to_pcb(v.y),
-             "drill": _mm_to_pcb(v.drill), "size": _mm_to_pcb(v.size)}
-            for v in b.vias]
-    plan = {"ok": True, "dry_run": True, "yes_required": True,
-            "schematic_uuid": sch, "project_uuid": proj or None,
-            "components": len(components), "outline_segments": len(outline),
-            "tracks": len(tracks), "vias": len(vias),
-            "units": "mil", "note": "直接写入 JLC PCB，不生成/导入 KiCad 包",
-            "next": ["确认后加 yes；会在当前 JLC 工程新建 PCB 并 importChanges"]}
+    plan = eda_build.plan_build(b)
+    root = _abs_project(project_dir)
+    ctx = eda_build.resolve_context(root, schematic_uuid=schematic_uuid, pcb_uuid=pcb_uuid)
+    if not ctx.get("project_uuid"):
+        cur = project_summary(project_dir)
+        if cur.get("ok"):
+            ctx["project_uuid"] = (cur.get("project") or {}).get("uuid") or ""
+            schs = cur.get("schematics") or []
+            ctx["schematic_uuid"] = ctx.get("schematic_uuid") or (
+                (schs[0] or {}).get("uuid") if schs else "")
+            ctx["schematic_record"] = False
+    base = {"schema": SCHEMA, "method": "direct", "units": "mil",
+            "with_copper": bool(with_copper), "from_schematic": bool(from_schematic),
+            "context": ctx, "counts": plan["counts"],
+            # 兼容面板/旧调用方读的扁平字段
+            "project_uuid": ctx.get("project_uuid") or "",
+            "schematic_uuid": ctx.get("schematic_uuid") or "",
+            "components": plan["counts"]["components"],
+            "outline_segments": plan["counts"]["outline_points"],
+            "tracks": plan["counts"]["tracks"], "vias": plan["counts"]["vias"],
+            "note": "原生直画：库器件 + 焊盘挂网 + 板框/走线/过孔；不导入 KiCad，不依赖 importChanges"}
     if not yes:
-        return plan
-    ens = bridge.ensure(project=_abs_project(project_dir), launch_eda=launch_eda)
+        return {"ok": True, "dry_run": True, "yes_required": True, **base,
+                "next": ["确认后加 yes：在嘉立创里新建 PCB 并按 board.json 直画",
+                         "画完再跑 action=jlc-auto（原生 45° 自动布线）"]}
+    ens = bridge.ensure(project=root, launch_eda=launch_eda)
     if not ens.get("ready"):
-        return {"ok": False, "error": ens.get("error") or "EDA 未连接", **plan}
-    caps = _capabilities()
-    caps_map = caps.get("caps") or {}
+        return {"ok": False, "error": ens.get("error") or "EDA 未连接", **base}
+    caps_map = (_capabilities().get("caps") or {})
     if not caps_map.get("pcb_canvas_api"):
-        return {"ok": False, "needs_probe": True,
-                "error": "当前 EDA 缺少 PCB 原生写入 API（pcb_PrimitiveComponent/Line/Via/Document.save）",
-                "capabilities": caps_map, "plan": plan}
-    if not caps_map.get("pcb_import_changes"):
-        return {"ok": False, "needs_probe": True,
-                "error": "当前 EDA 缺少 pcb_Document.importChanges，无法从原理图取网表",
-                "capabilities": caps_map, "plan": plan}
-    code = _render(JS_DRAW_PCB, project=proj, sch=sch, components=components,
-                   outline=outline, tracks=tracks, vias=vias)
-    res = _tokens_exec(code, timeout=180)
-    result = res.get("result") or {}
-    result.update({"ok": bool(result.get("ok")), "dry_run": False,
-                   "schema": SCHEMA, "schematic_uuid": sch,
-                   "planned": plan, "units": "mil"})
-    result["shot"] = shot(_abs_project(project_dir), name="eda-draw-pcb.png")
+        return {"ok": False, "needs_probe": True, "capabilities": caps_map,
+                "error": "当前 EDA 缺少 PCB 原生写入 API（pcb_PrimitiveComponent/Line/Via + save）",
+                **base}
+    if not ctx.get("project_uuid"):
+        return {"ok": False, "error": "没有可写的 JLC 工程：先 pcb_eda schematic yes=true",
+                "next": ["pcb_eda action=schematic yes=true（会记录 eda_project.uuid）"], **base}
+
+    prev_proj = (_current_project() or {}).get("uuid") or ""
+    result = eda_build.build(root, b, project_uuid=ctx["project_uuid"],
+                             schematic_uuid=ctx.get("schematic_uuid") or "",
+                             pcb_uuid=ctx.get("pcb_uuid") or "",
+                             with_copper=with_copper, from_schematic=from_schematic,
+                             write_json=False)
+    result.update({"method": "direct", "units": "mil", "context": ctx,
+                   "with_copper": bool(with_copper),
+                   "from_schematic": bool(from_schematic)})
+    result["shot"] = shot(root, name="eda-draw-pcb.png")
     util.write_json(p.path("checks", "eda-pcb.json"), result)
+    if settings.auto_close():
+        # 用完回收：关掉本次打开的 PCB 标签页，并回到原来的工程，避免标签页越堆越多
+        tab = ((result.get("shot") or {}).get("currentDocument") or {}).get("tabId") or ""
+        result["auto_close"] = close_documents(
+            root, tabs=[tab] if tab else [],
+            restore_project="" if prev_proj == ctx.get("project_uuid") else prev_proj)
     return result
 
 
 # --------------------------------------------------------------------------- #
 # JLC 原生自动布局 / 45° 自动布线（最终布线在 JLC 里完成，不再用本地 A*）
 # --------------------------------------------------------------------------- #
-JS_JLC_AUTO = r"""
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const out = {ok: false, steps: []};
+# --------------------------------------------------------------------------- #
+def jlc_auto(project_dir: str | None, *, yes: bool = False, layout: bool = False,
+             route: bool = True, layers: list[int] | None = None,
+             timeout: float = 900.0, poll: float = 5.0) -> dict:
+    """在嘉立创里跑原生 autoRouting(45°)。
+
+    `autoRouting` 是长任务（文档写死 900 s 上限），桥的 /execute 固定 30 s，
+    所以这里必须「启动不 await + 轮询 window.__pf.route」，否则一定超时丢结果。
+    autoLayout 默认关闭：直画已经把 board.json 的布局摆好了，再自动布局会打乱。
+    """
+    from . import eda_build, footprints
+    from .project import Project
+    p = Project(project_dir)
+    root = _abs_project(project_dir)
+    lib = footprints.builtin()
+    lib.load_dir(p.path("footprints"))
+    b = p.read_board(lib)
+    if b is None:
+        return {"ok": False, "error": "缺 board.json"}
+    ctx = eda_build.resolve_context(root)
+    copper_layers = [lam.name for lam in (b.stackup.layers if b.stackup else []) if lam.kind == "copper"]
+    ids = [eda_build.layer_id(n) for n in copper_layers] or [1, 2]
+    if layers:
+        ids = list(layers)
+    plan = {"ok": True, "dry_run": True, "yes_required": True,
+            "project": ctx.get("project_name") or "",
+            "pcb": ctx.get("pcb_uuid") or "", "layout": bool(layout), "route": bool(route),
+            "corner_style": "45", "layers": ids,
+            "note": "在 JLC 内 autoRouting(DEGREE_45)；桥 30 s 超时，用启动+轮询收集结果"}
+    if not yes:
+        return plan
+    ens = bridge.ensure(project=root)
+    if not ens.get("ready"):
+        return {"ok": False, "error": ens.get("error") or "EDA 未连接", **plan}
+    caps_map = (_capabilities().get("caps") or {})
+    if not caps_map.get("jlc_auto"):
+        return {"ok": False, "needs_probe": True, "capabilities": caps_map,
+                "error": "当前 EDA 没有 pcb_Document.autoLayout/autoRouting", **plan}
+
+    boot = eda_build.boot(ctx)
+    if not boot.get("ok") or not (boot.get("result") or {}).get("pcbUuid"):
+        return {"ok": False, "error": "打不开目标 PCB", "boot": boot, **plan}
+    before = (boot.get("result") or {}).get("counts") or {}
+
+    steps = [{"step": "boot", "ok": True, "counts": before}]
+    if layout:
+        ls = eda_build.start_autolayout()
+        steps.append({"step": "start_autolayout", "ok": bool(ls.get("ok")),
+                      "result": ls.get("result") or ls.get("error")})
+        ldead = time.time() + 300
+        lstate = {}
+        while time.time() < ldead:
+            time.sleep(max(1.0, float(poll)))
+            lp = eda_build.poll_autolayout()
+            lstate = (lp.get("result") or {}).get("layout") or lstate
+            if lstate.get("state") in ("done", "error"):
+                break
+        steps.append({"step": "autolayout", "state": lstate.get("state")})
+    started = eda_build.start_autoroute(layers=ids) if route else {"ok": True, "result": {"started": False}}
+    steps.append({"step": "start_autoroute", "ok": bool(started.get("ok")),
+                  "result": started.get("result") or started.get("error")})
+    if not started.get("ok"):
+        return {"ok": False, "error": started.get("error"), "steps": steps, **plan}
+
+    deadline = time.time() + float(timeout)
+    state = (started.get("result") or {}).get("route") or {}
+    polls = 0
+    while time.time() < deadline:
+        time.sleep(max(1.0, float(poll)))
+        polls += 1
+        st = eda_build.poll_autoroute()
+        state = (st.get("result") or {}).get("route") or state
+        if state.get("state") in ("done", "error"):
+            break
+    after = eda_build.save_and_count() if state.get("state") == "done" else {}
+    saved_counts = after.get("counts") or {}
+    result = {
+        "schema": SCHEMA, "dry_run": False, "planned": plan,
+        "route_state": state.get("state"),
+        "route": state.get("result") or None,
+        "route_error": state.get("error") or None,
+        "polls": polls,
+        "before": before,
+        "after": saved_counts,
+        "lines_added": (saved_counts.get("lines") or 0) - (before.get("lines") or 0),
+        "steps": steps,
+    }
+    ok_state = state.get("state") == "done"
+    route_ok = bool((state.get("result") or {}).get("success", False))
+    result["ok"] = bool(ok_state and route_ok and (saved_counts.get("lines") or 0) > (before.get("lines") or 0))
+    if state.get("state") == "running":
+        result["next"] = ["布线还在 EDA 里跑：pcb_eda action=jlc-auto-status 继续收结果（不要重复发起）"]
+    util.write_json(p.path("checks", "eda-auto.json"), result)
+    return result
+
+
+JS_EDA_DRC = r"""
+const out = {ok: false, groups: [], passed: null};
 try {
-  if (__LAYOUT__) {
-    try {
-      const layout = await eda.pcb_Document.autoLayout();
-      out.layout = layout || null;
-      out.steps.push('autoLayout');
-      await sleep(1200);
-    } catch (e) { out.layout_error = String(e); }
-  }
-  if (__ROUTE__) {
-    try {
-      const route = await eda.pcb_Document.autoRouting({
-        cornerStyle: 0,                 // EPCB_AutoRoutingCornerStyle.DEGREE_45
-        layers: __LAYERS__,
-        // 已有铜保留；新板没有旧铜
-      });
-      out.route = route || null;
-      out.steps.push('autoRouting45');
-    } catch (e) { out.route_error = String(e); }
-  }
-  try { out.saved = await eda.pcb_Document.save(); } catch (e) { out.save_error = String(e); }
-  const r = out.route || {};
-  out.ok = (out.saved !== false) && !out.route_error && (out.route ? (out.route.success !== false) : false);
-  out.summary = {
-    layout: !!out.layout, route: !!out.route,
-    success: r.success ?? null,
-    successNets: r.successNetsCount ?? null,
-    totalNets: r.totalNetsCount ?? null,
-    failedNets: (r.failedNets || []).slice(0, 50),
-    duration: r.duration ?? null,
-    corner: '45',
-  };
+  const t0 = Date.now();
+  const det = await eda.pcb_Drc.check(true, false, true);
+  out.ms = Date.now() - t0;
+  out.groups = (det || []).map(g => {
+    if (typeof g === 'string') return {name: g, count: 1, items: [g]};
+    const items = (g.list || []).map(x => {
+      if (typeof x === 'string') return x;
+      try { return x.title || x.name || JSON.stringify(x).slice(0, 160); } catch (e) { return String(x); }
+    });
+    return {name: g.name || '', count: g.count || items.length,
+            title: g.title, items: items.slice(0, 40)};
+  });
+  out.passed = await eda.pcb_Drc.check(true, false, false);
+  out.ok = true;
 } catch (e) { out.error = String(e); }
 return out;
 """
 
 
-def jlc_auto(project_dir: str | None, *, yes: bool = False, layout: bool = True,
-             route: bool = True, layers: list[int] | None = None) -> dict:
-    """在 JLC 当前 PCB 上跑原生 autoLayout + autoRouting(45°)，最后 save。
+def drc_check(project_dir: str | None, *, write: bool = True) -> dict:
+    """跑嘉立创原生 DRC（pcb_Drc.check），把分组结果落到 checks/eda-drc.json。
 
-    这是“最终布局/布线在嘉立创里做”的主路径；本地 A* 只保留为断网/校验兜底。
+    这是 EDA 自己的规则判定，比本地几何 DRC 更接近“能不能投板”；
+    只读，不 save、不改图元。
     """
-    ens = bridge.ensure(project=_abs_project(project_dir))
+    from .project import Project
+    root = _abs_project(project_dir)
     cur = project_summary(project_dir)
     if not cur.get("ok"):
-        return {"ok": False, "error": "当前 JLC 没有打开工程/PCB",
-                "next": ["先在 JLC 打开工程并切到 PCB 页"]}
-    pcbs = cur.get("pcbs") or []
-    plan = {"ok": True, "dry_run": True, "yes_required": True,
-            "project": (cur.get("project") or {}).get("friendlyName"),
-            "pcbs": len(pcbs), "layout": bool(layout), "route": bool(route),
-            "corner_style": "45", "layers": layers or [],
-            "note": "在 JLC 内 autoLayout + autoRouting(DEGREE_45)，不在本地画最终铜"}
-    if not pcbs:
-        return {"ok": False, "error": "当前 JLC 工程没有 PCB；先 draw-pcb 创建", **plan}
-    if not yes:
-        return plan
-    caps = _capabilities()
-    caps_map = caps.get("caps") or {}
-    if not (caps_map.get("pcb_canvas_api") and caps_map.get("pcb_import_changes")):
-        return {"ok": False, "needs_probe": True,
-                "error": "缺少 JLC PCB 原生写入/importChanges 能力", "capabilities": caps_map}
-    if not caps_map.get("jlc_auto"):
-        return {"ok": False, "needs_probe": True,
-                "error": "当前 EDA 没有 pcb_Document.autoLayout/autoRouting；升级 EDA 或用本地兜底",
-                "capabilities": caps_map, "planned": plan}
-    code = _render(JS_JLC_AUTO, layout=bool(layout), route=bool(route),
-                   layers=layers or [1, 2])
-    res = _tokens_exec(code, timeout=300)
+        return {"ok": False, "error": "当前 JLC 没有打开工程", "next": ["先在 JLC 打开工程/PCB"]}
+    res = _tokens_exec(JS_EDA_DRC, timeout=25)
     result = res.get("result") or {}
-    result.update({"schema": SCHEMA, "dry_run": False, "planned": plan})
-    util.write_json(Project(_abs_project(project_dir)).path("checks", "eda-auto.json"), result)
+    result.update({"schema": SCHEMA, "source": "jlc-pcb_Drc.check"})
+    counts = {}
+    for g in result.get("groups") or []:
+        counts[g.get("name") or "?"] = int(g.get("count") or 0)
+    result["counts"] = counts
+    result["errors_total"] = sum(v for k, v in counts.items()
+                                 if k and not k.lower().startswith(("info", "information")))
+    if write:
+        util.write_json(Project(root).path("checks", "eda-drc.json"), result)
+    return result
+
+
+def config_action(project_dir: str | None = None, *, backend: str = "",
+                 auto_close: bool | None = None) -> dict:
+    """查看/设置插件级开关（默认 EDA 后端、用完是否回收标签页）。"""
+    if backend or auto_close is not None:
+        try:
+            settings.save(**{k: v for k, v in
+                             {"eda_backend": backend, "auto_close": auto_close}.items()
+                             if v not in (None, "")})
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+    return settings.describe()
+
+
+JS_OPEN_PROJECT_ONLY = r"""
+const out = {ok: false};
+try { out.opened = await eda.dmt_Project.openProject(__PROJECT__); out.ok = true; }
+catch (e) { out.error = String(e); }
+return out;
+"""
+
+
+JS_CLOSE_TABS = r"""
+const out = {ok: true, closed: [], errors: []};
+for (const tabId of __TABS__) {
+  try {
+    const ok = await eda.dmt_EditorControl.closeDocument(tabId);
+    out.closed.push({tabId, ok: !!ok});
+  } catch (e) { out.errors.push(tabId + ': ' + String(e)); }
+}
+out.tabs = (await eda.dmt_EditorControl.getTabsBySplitScreenId
+  ? null : null);
+return out;
+"""
+
+
+def close_documents(project_dir: str | None, *, tabs: list[str] | None = None,
+                    restore_project: str = "") -> dict:
+    """关掉本工具打开的 EDA 标签页（默认读 checks/eda-*.json 里记录的 tabId）。"""
+    from .project import Project
+    root = _abs_project(project_dir)
+    ids = list(tabs or [])
+    for name in ("eda-pcb.json", "eda-schematic.json"):
+        try:
+            with open(os.path.join(root, "checks", name), encoding="utf-8") as f:
+                rec = json.load(f) or {}
+        except (OSError, json.JSONDecodeError):
+            continue
+        for key in ("tabId",):
+            if isinstance(rec.get(key), str) and rec[key]:
+                ids.append(rec[key])
+        shot = rec.get("shot") or {}
+        doc = (shot.get("currentDocument") or {})
+        if doc.get("tabId"):
+            ids.append(doc["tabId"])
+        for page in (rec.get("pages") or []):
+            if isinstance(page, dict) and page.get("tabId"):
+                ids.append(page["tabId"])
+    ids = list(dict.fromkeys(ids))
+    result: dict = {"ok": True, "closed": [], "tabs": ids}
+    if ids:
+        res = _tokens_exec(_render(JS_CLOSE_TABS, tabs=ids), timeout=20)
+        result = dict(res.get("result") or {"ok": False, "error": res.get("error")})
+        result["tabs"] = ids
+    if restore_project:
+        try:
+            _tokens_exec(_render(JS_OPEN_PROJECT_ONLY, project=restore_project), timeout=25)
+            result["restored"] = restore_project
+        except Exception as e:  # noqa: BLE001
+            result["restore_error"] = str(e)
+    util.write_json(Project(root).path("checks", "eda-close.json"), result)
+    return result
+
+
+def jlc_auto_status(project_dir: str | None, *, timeout: float = 120.0,
+                    poll: float = 5.0) -> dict:
+    """轮询上一次 jlc-auto 启动的 autoRouting；done 时 save 并落盘计数。
+
+    桥 /execute 固定 30 s，autoRouting 可能跑十几分钟。`jlc-auto` 超时返回
+    `route_state=running` 之后，用这个动作继续收结果，不要重复发起布线。
+    """
+    from . import eda_build
+    from .project import Project
+    root = _abs_project(project_dir)
+    deadline = time.time() + float(timeout)
+    last: dict = {}
+    while time.time() < deadline:
+        st = eda_build.poll_autoroute()
+        if not st.get("ok"):
+            return {"ok": False, "schema": SCHEMA, "state": "poll_failed",
+                    "error": st.get("error")}
+        res = st.get("result") or {}
+        route = res.get("route") or {}
+        last = {"state": route.get("state"), "lines": res.get("lines"),
+                "ratlines": res.get("ratlines")}
+        if route.get("state") in ("done", "error"):
+            break
+        time.sleep(max(1.0, float(poll)))
+    saved = eda_build.save_and_count() if last.get("state") == "done" else {}
+    result = {"schema": SCHEMA, "state": last.get("state"), "last": last,
+              "route": None, "saved": saved.get("ok"),
+              "counts": saved.get("counts") or {},
+              "ok": last.get("state") == "done" and bool(saved.get("ok"))}
+    if last.get("state") == "running":
+        result["next"] = ["还在布线：等一会儿再跑一次 jlc-auto-status"]
+    util.write_json(Project(root).path("checks", "eda-auto.json"), result)
     return result
 
 
@@ -2113,8 +2269,11 @@ def workflow(project_dir: str | None, *, mode: str = "both", yes: bool = False,
                 "next": ["mode=schematic|pcb|both"]}
     steps = []
     if mode in ("schematic", "both"):
+        # 不能复用用户当前打开的工程：实测会把 7 页原理图写进用户工程“穿针引线组”。
+        # 固定新建 PCBForge-<工程>-<stamp>，并把 uuid 记进 checks/eda-schematic.json，
+        # 后面的 draw-pcb / jlc-auto 都按这条记录找工程。
         s = schematic(project_dir, yes=yes, name=name, launch_eda=launch_eda,
-                      reuse_current=True)
+                      reuse_current=False)
         steps.append({"step": "schematic", "ok": s.get("ok"), "dry_run": s.get("dry_run"),
                       "result": s})
         if not s.get("ok"):
@@ -2128,7 +2287,7 @@ def workflow(project_dir: str | None, *, mode: str = "both", yes: bool = False,
             return {"ok": False, "mode": mode, "steps": steps,
                     "error": d.get("error") or "JLC PCB 直画失败"}
         if yes:
-            a = jlc_auto(project_dir, yes=True, layout=True, route=True)
+            a = jlc_auto(project_dir, yes=True, layout=False, route=True)
             steps.append({"step": "jlc-auto", "ok": a.get("ok"), "result": a})
             if not a.get("ok"):
                 return {"ok": False, "mode": mode, "steps": steps,

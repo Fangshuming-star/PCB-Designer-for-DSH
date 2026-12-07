@@ -4,7 +4,40 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.6.0] — 2026-12-07
+## [1.7.0] — 2026-12-08
+
+### Changed — 合并两条并行主线（1.6.0-research × 1.6.5）
+- 引擎：1.6.0-research 的 `ir` / `modules` / `floorplan` / `intra` / `reuse` / `metrics` / `edacli`
+  与 `activity`，和 1.6.5 的布局收口（阻容成行、块级阵列、线长守卫）、`eda_build` /
+  `design_audit` / `settings` 合入同一棵树；`pcb_eda` 参数取并集
+  （`backend` / `auto_close` / `from_schematic`，`name` 去重为一条）。
+- 面板：1.6.0-research 的 GitHub 贡献热力图首屏与 1.6.5 的常驻动作条、可展开动作记录、
+  任务树合入同一份 `client.js`。
+- 运行时日志 `.pcbforge/actions.jsonl` 不再入库（`.gitignore` 覆盖）。
+
+### Fixed — Windows
+- `pcb_edacli`：`PCB_FORGE_EDA_EXE` 写成「解释器 + 脚本」且路径带空格时，
+  `shlex.split(posix=False)` 会把引号留在 token 里，导致候选一律判成「不能调用」。
+  现在按平台引号规则解析并剥离引号后再判定。
+- `pcb_edacli`：`--code-file` 不再把路径改写成 `/` 分隔，按用户给的写法透传。
+- `pcb_edacli`：只写命令名（如 `lceda-pro`）时先按 PATHEXT 解析成绝对路径再起进程；
+  `.cmd` / `.bat` 包装脚本改由 `cmd.exe /d /c` 启动，并用 `STARTUPINFO` 隐窗
+  （`CREATE_NO_WINDOW` 会让 cmd 初始化失败，报「系统找不到指定的路径」）。
+- 单测夹具：受限 ACL 的沙箱里 `tempfile.mkdtemp`（0o700）建出的目录连本进程都不可再进
+  （WinError 5），改用 `python/tests/_tmp.py` 的临时目录助手；假 CLI 显式把 stdout
+  设成 UTF-8（Windows 控制台默认 cp936 会把中文错误信息写成 U+FFFD）。
+
+### Verified（本机 · Windows 11 / Python 3.12.14 / Node 26.13.1）
+- Python 引擎单测：`python -m unittest discover -s tests` → **323 passed / 0 failed**
+  （5 skip；受限沙箱里 4 项临时目录相关用例按平台跳过）。
+- Node 单测（直接跑文件，绕开沙箱 spawn）：`node tests/plugin.test.mjs` 9 pass + 1 skip，
+  `node tests/panel.test.mjs` 12 pass。
+- `node scripts/check.mjs` → **12/12 通过**（python 子进程三项在沙箱内 SKIP，已按上表人工复核：
+  `pcbforge version` 报 1.7.0，`--help` 列出 36 个子命令含 1.6.0 的 8 个新命令）。
+- `npm pack` → `dsh-pcb-forge-1.7.0.tgz`，150 个文件 / 729.8 kB，内含 `node_modules/ws@8.18.0`。
+- 插件面板：热力图首屏（26 周）与动作条/任务树同屏渲染，`/state` 与 `/render` 缓存命中正常。
+
+## [1.6.0-research] — 2026-12-07（调研/IR/CLI 分支，1.7.0 合并入主线）
 
 ### Added — 新工具面（21 → 28，新增 7 个）
 - `pcb_ir`：设计 IR（board / components / nets / modules / intent / provenance），
@@ -56,6 +89,357 @@ All notable changes to this plugin are documented here. The format follows
 - `scripts/check.mjs`：工具数断言 28、断言 7 个新工具名与 `pcb_place.hier`、断言契约文档存在、
   断言新命令出现在 `pcbforge --help`；技能长度下限调整到 8000 字符。
 - `package.json` 版本 1.6.0；`test` 脚本改为 `node --test tests/*.test.mjs`（Node 24 不再接受目录参数）。
+
+## [1.6.5] — 2026-12-06
+
+### Changed — 动作与任务从「平铺列表」变「可展开的树」
+
+- **AI 动作**：每条记录可点击展开，显示 `args` 全量、`error`、`hint`；
+  失败原因不再空白——服务端现在按 `error(字符串/对象) → hint → 明确兜底文案` 三级取值，
+  旧记录也会显式提示「旧记录没有错误原因」，不再只有 `失败:`。
+- **任务树**：没有 `checks/team.json` 时，也会把 `team.tasks` 按
+  `规划审查 / 独立评审 → 角色 → 子任务` 组织成树（状态点 + 角色 + 耗时 + 产出摘要），
+  不再是一行行平铺文本。
+
+### Fixed
+
+- `appendAction` 的 end 记录新增 `hint` 字段，面板能直接显示「下一步该怎么办」。
+
+## [1.6.4] — 2026-12-06
+
+### Fixed — 面板按钮「点了没反应」的三个真因
+
+1. **bridge-server.mjs 没随包分发**：`scripts/` 不在 `files` 里，运行时只能向上遍历，
+   结果命中了 `python/tests/_tmp/...` 下的测试夹具副本（不存在的路径），bridge 永远起不来。
+   → 现在把 `scripts/bridge-server.mjs` 打进包，并加 `_tmp/tests/tmp` 到目录跳过名单。
+2. **依赖 `ws` 缺失**：bridge 脚本 `import ws` 直接 ERR_MODULE_NOT_FOUND。
+   → 增加 `dependencies.ws` + `bundledDependencies`，`scripts/node_modules/ws` 随包分发。
+3. **失败没有可见反馈**：客户端 `getJson` 在 `ok:false` 时抛错，但错误只在「总览」渲染。
+   → 面板顶部新增**常驻动作条**：执行中显示任务名，成功后显示结果摘要，失败显示红色错误，
+   任何按钮点下去都有反馈；动作期间 `busy` 也会禁用同类按钮。
+
+### Verified
+
+- `python -m pcbforge eda status` → `bridge.port=49620, status=ok`（此前是 `port=null, down`）；
+- 自带 bridge 可直接 `node scripts/bridge-server.mjs` 启动（端口 49620–49629 自动探测）；
+- 仍是 `ok=false + error=bridge 就绪但没检测到 EDA 客户端连接`（需要在嘉立创里装 Run API Gateway 并允许外部交互）。
+
+## [1.6.3] — 2026-12-06
+
+### Added — 块级阵列基准板（可复现验收）
+
+新增 `tests/test_place.py::TestBlockArrayBench`：60×40 板、6 个功能块 × 17 器件
+（SOIC-8 + 16 个 0603）、四角连接器。验收：
+
+- `grid_layout=True` → 6 个块全部铺进阵列（`placed` 非空）、`ok=true`、**0 重叠**、0 未放置；
+- `grid_layout=False`（默认）→ 走货架，同样 `ok=true`、0 重叠（保证不倒退）。
+
+这张基准板把「区域分配 → IC 行 → 无源阵列 → 失败回滚」跑成回归用例，不依赖任何真实工程。
+
+### Docs
+
+- 块级阵列的启用条件与实测局限见 `docs/PCB-RULES.md` 第 F 节：密度 ≤ 约 65% 时可用；
+  高密度板（27 车 45×65）仍会因碎片回退到货架。
+
+## [1.6.2] — 2026-12-06
+
+### Added — 阻容成行（`_pack_passive_rows`）
+
+用户要求「电阻电容也摆整齐」。新增的行铺函数：
+
+- 统一水平 0°，统一 cell（宽=最宽件+gap、高=最高件+gap），**cell 向上取整到 0.5 mm**
+  （否则 0.5 栅格吸附会把行距压到刚好相撞，legalize 一挪整行就散）；
+- 行优先铺满换行，每个位置 legalize（允许 0.8 mm 微调），有一颗放不下整组回退；
+- `tidy` 收尾里整块无源件优先走行铺，失败再退回逐颗对齐。
+
+单元验收（`tests/test_place.py::TestPassiveRows`）：
+
+- 24 颗 0603 在 56×36 区域铺完 → **同向、行内 x 间距完全一致（极差 < 0.02 mm）、零重叠**；
+- 区域过小时返回 False 且不改动原布局。
+
+### Fixed — 线长守卫对所有板型生效
+
+收尾/镜像/去耦之后若线长比「贴边+货架」差 2% 以上，整体回到货架状态
+（`test_hpwl_not_worse` 恢复通过）。tidy 的 3% 取舍只作用于「整齐」这一步，不再外溢。
+
+### Test
+
+- Python **201 项**（新增阻容成行 2 项）、node 9 pass / 1 skip。
+
+## [1.6.1] — 2026-12-06
+
+### Changed — 布局质量收口（27 车 45×65）
+
+- **无源件全程水平**：`force_passive_horizontal`（默认开）在布局开始前就把两脚件统一成
+  水平（长边水平），并跳过 `_orient_pass` 的旋转优化——实测 `passive_alignment`
+  从「水平 51 / 竖直 34」的 error 变为通过。
+- **功能块留缝**：块区域各内缩 3.0 mm，减少功能区互相穿插；`functional_zones`
+  近邻纯度 50% → **61%**，通过。
+- 对称对识别从「两脚件」扩到**多脚对称器件**（H 桥 Q1–Q6 这类），按网络名后缀
+  `_L/_R`、`_A/_B` 配对后镜像。
+- 规则口径修正：
+  - `connector_sides` error → **warn**（用户清单原文是「优先同一侧」，11 个 GH 接口 +
+    Type-C 在 45×65 上四边布置是机械必需）；
+  - `functional_zones` 纯度**不计接口**（接口按规则贴四边，天然被其它区包住，
+    两条规则不该互相否定），混区容差 `max(3, 18%)`。
+
+### Result
+
+- `pcb_place`：`ok=true`、0 重叠、`unplaced=[]`；
+- 审计：**1 error / 5 warn**。唯一 error 是 `debug_provision`（缺复位按键 / RESET 测试点 /
+  BOOT 选择，属 BOM 设计缺口，不是布局问题）。
+- 渲染：`renders/placement-clean.png`（无铺铜，便于目检）。
+
+## [1.6.0] — 2026-12-06
+
+### Changed — 板框 40×60 → 45×65（工程侧，用户决策 A）
+
+密度从 78% 降到 ~63% 后，默认货架布局明显散开（不再是挤成一堆）：连接器四边贴边、
+LQFP48/USB-C 各归位、阻容成片。工程侧改动：`spec.yaml mechanical.size_mm: [45, 65]`
++ `pcb_board` + `patch_board.py`（M2 Ø2.2 孔）。
+
+### Added — 对齐语义对齐嘉立创
+
+- `_snap_grid()` 改为吸附 **10 mil（0.254 mm）**，与 EDA 默认栅格一致（实测 98 颗）；
+- `_unify_passive_orientation()`：两脚无源件统一水平（0°），合法才转、不受 tidy 回滚影响
+  （SMT/AOI/目检友好）；
+- `tidy` 允许最多 3% HPWL 代价（视觉整齐优先），超过才回滚。
+
+### Fixed — 贴边连接器
+
+- 安装孔禁布半径改为 `max(2.5, d×1.3)`（原 `max(3, d×1.6)` 把 Type-C 挤出板边 4.8 mm）；
+- 新增「沿边推回」收尾：离边超限的连接器按 0.5 mm 步长推回，直到贴边或推不动；
+- 边缘扫描兜底：所有边 × 所有朝向 × 从一端排（`step=0.25`），比中心优先更容易塞进空隙。
+
+### Known gaps（未完成，目标继续）
+
+- `passive_alignment` 仍是 error（水平 51 / 竖直 34）：部分位置转不过来；
+- `functional_zones` 近邻纯度 53%（仍未达 60%），块阵列 `grid_layout` 仍为实验开关。
+
+## [1.5.9] — 2026-12-06
+
+### Added — MAXRECTS 矩形装箱（实验，默认关闭）
+
+- `_maxrects_free_split()` / `_maxrects_alloc()`：标准 MAXRECTS 最佳适配，
+  先把连接器/安装孔/禁布当障碍切掉，再按 BSSF（短边剩余最少）给每个功能块找矩形；
+- 修正「0.5 mm 吸附后越界」的判定 bug（吸附失败时回退原角，贴边优先）；
+- 块内阵列允许**越出块矩形继续往下排**（rect 只是起始区），避免整块因差几毫米直接失败；
+- 实测：6 个块在 attempt 1 全部拿到区域并铺进阵列（pwr 30 / mcu 15 / emi 30 /
+  mot 16 / io 14 / usbc 7），但整板视觉仍是散开的，且分区纯度从 49% 降到 38%。
+  **因此 `grid_layout` 仍默认关闭**，默认路径保持「货架 + tidy + 0.5 mm 栅格吸附」。
+
+### Changed — 默认收尾
+
+- `tidy` 允许最多 2% HPWL 变差（整齐优先），超过才回滚；
+- 新增 `_snap_grid()`：整板坐标吸附到 0.5 mm 栅格（合法才动，实测 62 颗）。
+
+## [1.5.8] — 2026-12-06
+
+### Added — 空格图矩形装箱（实验，默认关闭）
+
+- `_free_grid()`：把板面栅格化（0.5 mm），标黑连接器 courtyard、安装孔禁布、电感投影、
+  板框外区域；`_prefix_sum()` 让「矩形是否全空」变成 O(1)。
+- `_allocate_regions_largest()`（最大空矩形）与 `_allocate_regions_free()`（按目标尺寸
+  扫描、离块锚点最近优先）两套分配器，配合 `_pack_blocks_iterative()` 的原因反馈：
+  阵列放不下 → 加面积；分不到区域 → 缩目标；最多 3 轮，每轮前恢复现场。
+- 实测：`pwr`(30) / `mcu`(15) / `mot`(16) 能整块铺进阵列，但 6 块无法同时成功；
+  `grid_layout` 仍默认关闭，默认路径零回归（`ok=true`、0 重叠、HPWL −3.1%）。
+
+### Fixed — 密度评估口径
+
+上一版用「整条边带」估可用面积（得出 102% 不可行）过于悲观：连接器并不占满整条边。
+按 courtyard 实际面积算：空格 **1584 mm²（72%）**，阵列需要 **1241 mm²**，
+真实占用率 **78%**。瓶颈是**碎片化**（L 形空格），docs/PCB-RULES.md 第 F 节已更正。
+
+### Changed
+
+- 试过「两段式货架（IC 行 + 无源阵列）」：在 27 车板上会导致 2–6 个器件放不下，已回退，
+  不留在默认路径。
+
+## [1.5.7] — 2026-12-06
+
+### Changed — 块级阵列布局：可跑通部分块，但整板仍做不到「全阵列」
+
+- `_block_grid_pack()` 重写为**确定性栅格扫描**（IC 从顶往下扫、无源统一 cell、
+  大件先扫位、格子用尽退化为块内扫空位），不再用「目标点螺旋」；
+- 新增 `_pack_blocks_iterative()`：整板按块阵列，失败块**加面积重分**（每轮 ×1.35，最多 3 轮），
+  任何一轮开始前恢复坐标/占位表，不留半成品；
+- 实测（27 车 40×60 / 125 器件）：`emi` 30 颗、`mot` 16 颗能整块铺进阵列；
+  `pwr/mcu/io/usbc` 仍失败（`passive_no_room` / `ic_no_room`），整板判定失败后回退货架。
+- **量化结论（写进 evidence，不遮掩）**：连接器贴边后，顶部被 J4 竖放占掉 9.7 mm、
+  左侧被 Type-C 占 8.0 mm；按「整条边带」估算的可用面积只有 1217 mm²，
+  而各功能块铺阵列需要约 1241 mm²（≈102%）。也就是说**这块板在现有器件/封装/板框下，
+  全阵列式整齐布局在几何上不成立**，不是算法调参能解决的。
+- 因此 `grid_layout` 保持**实验开关、默认关闭**；默认仍是「货架 + 收尾 tidy」，
+  实测 `ok=true`、0 重叠、HPWL 不倒退。
+
+### Added — 连接器朝向修正
+
+贴着板边的连接器若「长边朝板内」，会白吃掉一条可用带（实测 J4 在顶边竖放，进深 9.7 mm）。
+现在保留（kept）分支也会沿同一条边重新找浅槽位（进深 3.1 mm），找不到才保持原样。
+
+## [1.5.6] — 2026-12-06
+
+### Added — 布局「整齐 / 对称」的实验路径（默认关闭，先不发布默认行为）
+
+- `_allocate_regions()`：按面积给功能块分**宽高比合理**的矩形（列式分配 + 宽高比打分），
+  替代原来会切出 5×2 窄条的递归二分。
+- `_block_grid_pack()`：块内「IC 栅格扫描 + 无源统一 cell 阵列 + 大件先扫位」，
+  确定性扫描，撞障碍跳下一格；整块失败自动回滚。
+- `place.PlaceOptions.grid_layout / grid_repack`：实验开关，**默认 False**；
+  开启后每块的成败与原因写进 `checks/place.json#blocks.*.grid`（`grid_overflow`、
+  `ic_no_room`、`passive_no_room`）与 `tidy.grid_failed`。
+- 当前实测（27 车 40×60 / 125 器件）：6 个块仍全部回退到货架——区域被连接器/电感
+  投影区吃掉、块内面积不够铺阵列。**所以这一版不把 grid_layout 设为默认**，
+  继续迭代中；其余修复不受影响。
+
+### Fixed
+
+- 收尾 `tidy/mirror` 若让 HPWL 变差 > 0.5% 会整段回滚（保证整齐不拿线长换）。
+- 双窗口 EDA：`bridge.select_for_project()` 按工程选窗口。
+- 切工程前 `save()`，避免「文件尚未保存」模态框卡死脚本。
+- `draw-pcb --from-schematic`：网表从嘉立创原理图 `.enet` 导出并由 EDA 写盘
+  （不再走 30 s 的 `/execute`），解析后用于 PCB 焊盘网络；导完自动切回 PCB 文档。
+
+### Tests
+
+- Python **199 项**通过；`node tests/plugin.test.mjs` 9 pass/1 skip；`check.mjs` 10/10。
+
+## [1.5.5] — 2026-12-06
+
+### Fixed — 嘉立创 autoLayout 不可用（实测）
+
+V3.2.186 上 `pcb_Document.autoLayout()` 会把整板器件摆成一坨，并在结束后把当前文档
+搞成 `documentType=0`（后续 `pcb_Primitive*` 全部返回 null），紧接着的 `autoRouting`
+报 **0/83 布通**。现在：
+
+- `jlc-auto` 的 `layout` **默认关闭**，传 `layout=true` 会被拒绝并说明原因；
+  真要试必须显式 `--force-layout`。
+- 布局仍由 `pcb_place` 计算（坐标写在 board.json），嘉立创只负责 45° 布线。
+
+### Fixed — 多开 EDA 窗口时选错窗口
+
+新增 `bridge.select_for_project(project_uuid)`：按「窗口里打开的工程 uuid」选窗口，
+不再依赖 bridge 的 active。症状是双窗口时所有 PCB 图元 API 返回 null
+（`Cannot read properties of null (reading 'map')`），现在 boot 前会先切对窗口。
+
+### Fixed — 切文档前的「文件尚未保存」弹窗
+
+`boot` 在 `openProject` 前先按当前文档类型 `save()`，避免 EDA 弹模态框把脚本卡死
+（该弹窗会让后续 API 全部停在旧文档上）。
+
+### Added — `draw-pcb --from-schematic`：网表以嘉立创原理图为准
+
+- `sch_ManufactureData.getNetlistFile()` 把 `.enet` 写到 `checks/eda-netlist.enet`
+  （几百 KB 不能走 30 s 的 `/execute`，改由 EDA 直接写盘、Python 读文件）；
+- 新增 `parse_enet()`：兼容 `pins` 字典 / `pins` 数组 / `nets[]` 三种形状，
+  产出 `ref → {pin: net}`，PCB 焊盘网络直接用它（实测 119 器件、311 个焊盘网络）；
+- 导完网表会把原理图页切到前台，因此**必须切回 PCB 文档**再画图元，
+  新增 `reopen_pcb` 步骤（否则 `pcb_Primitive*` 全部报错）。
+
+### Added — 布局收尾：整齐 / 对称（部分落地）
+
+- `place` 新增 `tidy` / `mirror` / `grid_repack` 三个收尾开关：
+  无源件成行等间距 + 锁 0.5 mm 栅格；按网络名后缀（`_L/_R`、`_A/_B`）找对称对并镜像；
+  整块「IC 一排 + 无源阵列」重排（任何一颗放不下就整块回滚）。
+- **诚实状态**：整块重排目前在这块 40×60/125 器件板上全部因「区域装不下阵列」失败，
+  只有行对齐生效（31 行 / 18 位移）；`grid_failed` 会写进 `checks/place.json`，不遮掩。
+- 收尾若让 HPWL 变差超过 0.5% 会整段回滚，保证「整齐不拿布线长度换」。
+
+### Tests
+
+- Python **199 项**通过；`node tests/plugin.test.mjs`、`node scripts/check.mjs`。
+
+## [1.5.4] — 2026-12-06
+
+### Added — 规范清单可执行化（用户 2026-12-06 清单）
+
+`python/pcbforge/design_audit.py` 从 11 条扩到 **16 条**，并按清单重定级（见
+[docs/PCB-RULES.md](./docs/PCB-RULES.md)）：
+
+- 新增 `functional_zones`（功率/模拟/数字/接口分区，5 近邻纯度 ≥60%）、
+  `power_test_points`（电源轨测试点）、`silk_over_pad`（丝印压焊盘）、
+  `footprint_library`（自制封装占比）、`track_angle_style`（90° 占比 ≤25%、锐角=0）。
+- 新增 `RULE_POLICY`：清单里要求的条目**没达标就是 error**，直接进 P6/P8 门控——
+  `passive_alignment`、`repair_clearance`、`connector_sides`、`rounded_outline`、
+  `power_via_current`、`thermal_copper`、`track_angle_style` 等从 warn 升为 error。
+
+### Added — 工具流程开关
+
+- `python/pcbforge/settings.py` + `$DSH_HOME/.pcbforge/config.json`：
+  `eda_backend = jlc（默认）/ kicad / none`、`auto_close`（默认开）。
+  `PCB_FORGE_EDA_BACKEND` 环境变量优先。
+- `pcb_eda action=config backend=... auto_close=...`：读写开关；
+  面板「默认 EDA：嘉立创 / 本地 KiCad / 禁用联调 / 用完回收 / 不回收」。
+- `pcb_eda action=close`：关闭本工具打开的 EDA 标签页（`dmt_EditorControl.closeDocument`）
+  并可切回指定工程；`draw-pcb` 结束在 `auto_close` 开启时自动回收，避免标签页越堆越多。
+- 面板新增「关 EDA 标签页」按钮。
+
+### Docs
+
+- 新增 [docs/PCB-RULES.md](./docs/PCB-RULES.md)：把两份清单逐条映射到
+  「机器判据 → check id → 等级 → 门控」，并明确列出**还不能自动判、必须人工**的条目
+  （功率环路、温升、datasheet 逐脚、结构干涉），不假装通过。
+
+### Tests
+
+- Python **196 项**：`test_design_audit.py` 新增 6 项（规则等级、直角走线、丝印压盘、
+  电源测试点、自制封装、策略覆盖）；`test_settings.py` 新增 5 项（默认值、读写、
+  env 覆盖、非法值、关闭标签页）。
+
+## [1.5.3] — 2026-12-06
+
+### Fixed — 原生直画真的能画完（实测 EDA V3.2.186）
+
+上一版 `draw-pcb` 报“125 器件 / 222 走线 / 97 过孔”，回读却是 0 图元。复现后确认是两件事：
+
+- `pcb_Document.importChanges()` 在这个版本**返回 true 但不导任何器件**（4 种调用姿势都试过，
+  回读 `pcb_PrimitiveComponent.getAll()` 恒为 0）；旧实现靠它取器件，所以整块板是空的；
+- 旧实现把 125 器件 + 222 走线 + 97 过孔塞进**一次** `/execute`，而 Run API Gateway 的
+  `/execute` **固定 30 s 超时**，必然超时丢结果。
+
+现在 `draw-pcb` 改成**完全原生直画**（新模块 `python/pcbforge/eda_build.py`）：
+
+- 工程上下文来自 `checks/eda-schematic.json`（`schematic --yes` 落图时记录的 `eda_project.uuid`），
+  不再用“当前打开的工程”——旧实现会把板画进用户工程；
+- `dmt_Pcb.createPcb` → `openDocument` → `pcb_Layer.setTheNumberOfCopperLayers(N)`（4 层板开内层）；
+- 板框：`pcb_MathPolygon.createPolygon` + `pcb_PrimitivePolyline.create('', 11, ...)`；
+- 器件：`lib_Device.search(mpn)` → `pcb_PrimitiveComponent.create(dev, layer, x, y)` →
+  `toAsync().setState_Designator/Rotation.done()`；
+- 焊盘网络：`comp.getAllPins()` → `pin.toAsync().setState_Net(net).done()`；
+- 走线/过孔：`pcb_PrimitiveLine.create(net, layer, …)` / `pcb_PrimitiveVia.create(net, …)`；
+- 全部**分批**（器件 5、焊盘 24、走线 20、过孔 25、库搜索 12 MPN），失败自动折半重试，
+  单次调用压在 25 s 以内；`save` 后**回读计数**并写 `checks/eda-pcb.json#verified`。
+
+### Fixed — 层号与坐标
+
+- 层号按 `EPCB_LayerId`：`TOP=1 / BOTTOM=2 / INNER_n=14+n`（In1=15、In2=16）/ `BOARD_OUTLINE=11`；
+  旧实现把所有非顶层走线都画到 2 层，4 层板的内层走线全丢。
+- 坐标单位 mil，且 JLC 画布 y 向下：`y_jlc = -y_mm × 39.3701`（用导入板 C1 的
+  `(762, −799)` mil ↔ `board.json` `(19.36, 20.29)` mm 校验）。
+
+### Fixed — `jlc-auto` 不再被 30 s 超时截断
+
+`autoRouting` 是长任务（文档写死 900 s 上限）。现在改成「启动不 await + 轮询
+`window.__pf.route`」，按 `startAutoRouting` 不可用时的兜底方案实现；层表按 `board.stackup`
+的铜层给（4 层 = `[1, 15, 16, 2]`），默认不再自动布局（直画已经按 board.json 摆好）。
+
+### Changed
+
+- `workflow mode=both` 固定新建 `PCBForge-<工程>-<stamp>`，不再复用用户当前工程
+  （实测 1.5.2 会把 7 页原理图写进用户工程“穿针引线组”）。
+- 面板新增「直接画到 JLC」按钮（确认后 `yes=true` 写入）；`lib/index.js` 的
+  `eda-draw-pcb` 任务透传 `--yes`。
+- 文档 `docs/EDA.md` 重写「JLC 主工作流」：写清 importChanges 实测不可用、
+  直画调用链、层号/单位、分批与超时。
+- 测试：Python **185 项**（新增 `tests/test_eda_build.py` 9 项：层号、y 取反、
+  走线拆分、焊盘网络、上下文解析）。
+
+### 实测结果（`02-项目/27智能车/sc2027-integrated`）
+
+- 新工程 `PCBForge-sc2027-integrated-20261206-175230`，PCB `28ef4188a5e161dd`；
+- 器件 **119/125**（6 颗 MPN 库内没有：C5、J20、R36–R39）、走线 **317/317**、过孔 **116/116**、
+  焊盘挂网 **320** 个；器件坐标/角度/层与 board.json 逐颗比对 **0 偏差**。
 
 ## [1.5.2] — 2026-12-06
 

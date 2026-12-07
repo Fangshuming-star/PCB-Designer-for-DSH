@@ -766,6 +766,42 @@ class Router:
 
     def _mark_keepouts(self) -> None:
         g = self.grid
+        # 电感投影禁布区存在 board.rules.inductor_keepouts（按器件 ref 给矩形），
+        # 不在 zones 里；旧版只认 zones，所以走线会直接压到电感底下。
+        # 豁免：电感自己的焊盘及其外扩 0.25 mm（否则自己的出线也出不来）。
+        own_pad_cells: set[int] = set()
+        ind_zones = self.board.rules.get("inductor_keepouts") or {}
+        if ind_zones:
+            for ref, rec in ind_zones.items():
+                fp = next((f for f in self.board.footprints if f.ref == ref), None)
+                if fp is None:
+                    continue
+                for p in fp.place_pads():
+                    bb = p.bbox().inflate(0.25)
+                    i0, j0 = g.cell(bb.x0, bb.y0)
+                    i1, j1 = g.cell(bb.x1, bb.y1)
+                    for j in range(max(0, j0), min(g.ny - 1, j1) + 1):
+                        for i in range(max(0, i0), min(g.nx - 1, i1) + 1):
+                            own_pad_cells.add(g.idx(i, j))
+            for ref, rec in ind_zones.items():
+                for rect in (rec.get("rects") or []):
+                    if len(rect) != 4:
+                        continue
+                    x0, y0, x1, y1 = (float(v) for v in rect)
+                    x0, x1 = min(x0, x1), max(x0, x1)
+                    y0, y1 = min(y0, y1), max(y0, y1)
+                    i0, j0 = g.cell(x0, y0)
+                    i1, j1 = g.cell(x1, y1)
+                    for j in range(max(0, j0), min(g.ny - 1, j1) + 1):
+                        for i in range(max(0, i0), min(g.nx - 1, i1) + 1):
+                            x, y = g.xy(i, j)
+                            if not (x0 - 1e-9 <= x <= x1 + 1e-9 and y0 - 1e-9 <= y <= y1 + 1e-9):
+                                continue
+                            idx = g.idx(i, j)
+                            if idx in own_pad_cells:
+                                continue
+                            for li in range(len(self.layers)):
+                                self.blocked[li].add(idx)
         for z in self.board.zones:
             if z.kind != "keepout" or not z.points:
                 continue
@@ -884,7 +920,8 @@ class Router:
         if not ok:
             # 只有「自己铜的邻域」才需要几何复核；其余直接判死（这是最热的一条路径）
             if idx in self._own_near_cells(net, li):
-                ok = self._only_own_near(net, li, g.xy(i, j), r + self._max_clearance())
+                ok = self._only_own_near(net, li, g.xy(i, j), r + self._max_clearance(),
+                                         radius=r)
         if ok:
             need_edge = r + self.board_edge_need() + g.res * 0.5
             if self.edge_field and self.edge_field.d[idx] < need_edge:
@@ -905,21 +942,29 @@ class Router:
             self._own_pad_cells[key] = cells
         return idx in cells
 
-    def _only_own_near(self, net: str, li: int, p: tuple[float, float], reach: float) -> bool:
+    def _only_own_near(self, net: str, li: int, p: tuple[float, float], reach: float,
+                      radius: float | None = None) -> bool:
         """被距离场挡住时，判断「挡路的是不是自己的铜」。
 
         只放行**同网络**铜（自己的焊盘/走线/过孔）。细间距 IC 的出线由
         `_in_own_pad`（焊盘内部格子恒可走）负责，不靠「同封装豁免」——那样会让
         走线从相邻引脚之间穿过去，是真实事故的来源。
+
+        间距判定必须**逐类**（pairwise）用 r + clr(本类, 对侧类)，不能用全板最大
+        间距：0.5 mm 间距的引脚场上，「最大间距」会把每个焊盘外围算成一圈死区，
+        焊盘一条线都出不来（真实故障：74 个网络里 73 个 no_path）。
         """
         cand = self.index[li].query(BBox(p[0] - reach, p[1] - reach, p[0] + reach, p[1] + reach))
         if not cand:
             return True
+        r = self._radius(net) if radius is None else radius
+        cls = self._cls(net)
         for k in cand:
             n, shape, _obj = self.obstacles[li][k]
             if n == net:
                 continue
-            if shape.distance(Disk(p[0], p[1], 0.0)) <= reach:
+            need = r + self._clr(cls, self._cls(n))
+            if shape.distance(Disk(p[0], p[1], 0.0)) <= need:
                 return False
         return True
 
@@ -1306,6 +1351,41 @@ class Router:
             g["shapes"] += it["shapes"]
         return [g for g in groups.values() if g["pads"] or g["shapes"]]
 
+    def _join_clusters(self, net: str, ca: dict, cb: dict) -> Track | None:
+        """两簇在栅格上已经相邻（A* 起终点同格），但几何上还没连：就近补一段短铜。
+
+        旧版在这里直接返回 ``zero_length`` 判整网失败，导致 5V/VBAT/UART_TX 这类
+        「多数焊盘都连上了、只剩最后一对紧邻焊盘」的网络永远布不通。短铜依然要过
+        `_register_track` 的硬几何复核，不合法就整网失败（fail-closed）。
+        """
+        pads_a = [p for p in (ca.get("pads") or []) if p.net == net]
+        pads_b = [p for p in (cb.get("pads") or []) if p.net == net]
+        if not pads_a or not pads_b:
+            return None
+        best = None
+        for pa in pads_a:
+            for pb in pads_b:
+                d = geom.distance((pa.x, pa.y), (pb.x, pb.y))
+                if best is None or d < best[0]:
+                    best = (d, pa, pb)
+        _d, pa, pb = best
+        li = None
+        for name in self.layers:
+            if name in (pa.layers or ()) and name in (pb.layers or ()):
+                li = name
+                break
+        if li is None:
+            for name in self.layers:
+                if name in (pa.layers or ()) or "*" in (list(pa.layers or ()) + list(pb.layers or ())):
+                    li = name
+                    break
+        if li is None:
+            li = self.layers[0]
+        w = self._width_ov.get(net, self.rules.width(net))
+        if _d <= 1e-6:
+            return None
+        return Track(net=net, layer=li, width=w, points=[(pa.x, pa.y), (pb.x, pb.y)])
+
     def _escape_cells(self, pads: list) -> set[int]:
         """引脚出线区：焊盘外扩 0.7 mm 的格子。区内按板厂最小间距放行。"""
         g = self.grid
@@ -1426,13 +1506,18 @@ class Router:
                 self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "no_path", "tracks": 0, "vias": 0}
             if len(path) <= 1:
-                # 起终点落在同一格但两簇并未真正合并（不同层/边界误差）：
-                # 这不是布通，继续循环也只是原地打转，直接判该网络失败。
-                self._drop_staged(added_tracks, added_vias)
-                return {"net": net, "ok": False, "reason": "zero_length",
-                        "tracks": 0, "vias": 0}
-            path = self._smooth(path, net)
-            tr, vi = self._commit(net, path)
+                # 起终点落在同一格：栅格上两簇已相邻，几何上却还没连。
+                # 用一段就近短铜接上（仍要过硬复核），而不是判整网失败。
+                one = self._join_clusters(net, clusters[ci], clusters[cj])
+                if one is None:
+                    self._drop_staged(added_tracks, added_vias)
+                    return {"net": net, "ok": False, "reason": "zero_length",
+                            "tracks": 0, "vias": 0}
+                path = None
+                tr, vi = [one], []
+            else:
+                path = self._smooth(path, net)
+                tr, vi = self._commit(net, path)
             if self.opts.hard_check and not all(self._track_legal(t) for t in tr):
                 self._drop_staged(added_tracks, added_vias)
                 return {"net": net, "ok": False, "reason": "clearance", "tracks": 0, "vias": 0}

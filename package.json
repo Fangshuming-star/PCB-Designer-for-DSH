@@ -1,8 +1,8 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "type": "module",
-  "description": "PCB Forge for DeepSeek Harness: JLC EDA schematic placement + native PCB drawing + JLC autoLayout/45° autoRouting; combo workflow (schematic-only / PCB-only / both); design IR, explainable module partitioning, two-level (floorplan + intra-block) layout, layout-reuse library, quantitative metrics, official EasyEDA Pro CLI channel; multi-agent task tree, engineering audit, P0-P9 gates. Ships 28 pcb_* tools.",
+  "description": "PCB Forge for DeepSeek Harness: JLC EDA native direct drawing (schematic placement + PCB built straight from board.json: library parts, pad nets, outline, tracks, vias, read-back verification) + JLC 45° autoRouting via start/poll; combo workflow (schematic-only / PCB-only / both); design IR, explainable module partitioning, two-level (floorplan + intra-block) layout, layout-reuse library, quantitative metrics, official EasyEDA Pro CLI channel; passive-row packing, block-array grid layout, multi-agent task tree, engineering audit, P0-P9 gates. Ships 28 pcb_* tools.",
   "author": "pcb-forge contributors",
   "license": "MIT",
   "homepage": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH#readme",
@@ -41,6 +41,7 @@
   },
   "files": [
     "plugin",
+    "scripts/bridge-server.mjs",
     "lib",
     "client.js",
     "python/pcbforge",
@@ -63,7 +64,8 @@
     "!python/**/*.pyc",
     "!python/tests/_tmp",
     "scripts",
-    "tests"
+    "tests",
+    "scripts/node_modules/ws"
   ],
   "dsh": {
     "id": "pcb-forge",
@@ -84,6 +86,12 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test tests/*.test.mjs"
-  }
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "ws": "8.18.0"
+  },
+  "bundledDependencies": [
+    "ws"
+  ]
 }

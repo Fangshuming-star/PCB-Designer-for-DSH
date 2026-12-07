@@ -5,8 +5,12 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -142,7 +146,7 @@ class TestGraphMatch(unittest.TestCase):
 
 class TestCmdReuse(unittest.TestCase):
     def test_save_list_search_apply_roundtrip(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             a = make_board(SOURCE, "a")
             a.save(os.path.join(tmp, "board.json"))
             write_modules(tmp, members_of(SOURCE))
@@ -188,7 +192,7 @@ class TestCmdReuse(unittest.TestCase):
                 self.assertTrue(all(poly.contains_point(c) for c in corners), f.ref)
 
     def test_apply_refuses_member_count_mismatch(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             a = make_board(SOURCE, "a")
             a.save(os.path.join(tmp, "board.json"))
             write_modules(tmp, members_of(SOURCE))
@@ -211,7 +215,7 @@ class TestCmdReuse(unittest.TestCase):
             self.assertIn("member_count_mismatch", kinds)
 
     def test_list_empty_library(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             args = argparse.Namespace(project=tmp, sub="list", block="",
                                       query="", name="", min_score=0.55, apply=False)
             self.assertEqual(reuse.cmd_reuse(args), 0)
@@ -221,7 +225,7 @@ class TestCmdReuse(unittest.TestCase):
             self.assertEqual(payload["count"], 0)
 
     def test_search_missing_board(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             args = argparse.Namespace(project=tmp, sub="search", block="",
                                       query="", name="", min_score=0.55, apply=False)
             self.assertEqual(reuse.cmd_reuse(args), 2)

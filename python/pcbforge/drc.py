@@ -242,12 +242,16 @@ def _check_placement(c: DrcContext) -> None:
             if d > 3.0:
                 c.add("fp_connector_edge", f"连接器 {f.ref} 距板边 {d:.1f} mm，不便插拔",
                       [f.ref], (f.x, f.y), severity="warn")
-    # 电感投影区
+    # 电感投影区：只禁**外网**铜。电感自己的焊盘出线必然穿过投影区，
+    # 旧版把本网走线也算违规，等于要求「电感不能接线」，任何设计都过不了。
     for f in fps:
         tags = (f._def.tags if f._def else []) or []
         if "inductor" in tags:
+            own = {p.net for p in f.place_pads() if p.net and p.net != "NO_NET"}
             bx = f.courtyard_bbox()
             for t in b.tracks:
+                if t.net in own:
+                    continue
                 for (a, bb) in t.segments():
                     if geom.dist_seg_poly(a, bb, [(bx.x0, bx.y0), (bx.x1, bx.y0), (bx.x1, bx.y1), (bx.x0, bx.y1)]) <= 0.0:
                         c.add("inductor_keepout", f"{f.ref} 投影区内有走线 {t.net}", [f.ref])

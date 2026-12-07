@@ -4,8 +4,12 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -159,7 +163,7 @@ def write_modules(project: str) -> None:
 
 class TestCmdIntra(unittest.TestCase):
     def test_cmd_apply(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             make_board().save(os.path.join(tmp, "board.json"))
             write_modules(tmp)
             args = argparse.Namespace(project=tmp, iters=600, seed=0, apply=False)
@@ -188,12 +192,12 @@ class TestCmdIntra(unittest.TestCase):
                                 f"{f.ref} 应用后越界")
 
     def test_cmd_missing_board(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             code = intra.cmd_intra(argparse.Namespace(project=tmp, iters=10))
             self.assertEqual(code, 2)
 
     def test_cmd_missing_modules(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             make_board().save(os.path.join(tmp, "board.json"))
             code = intra.cmd_intra(argparse.Namespace(project=tmp, iters=10))
             self.assertEqual(code, 2)

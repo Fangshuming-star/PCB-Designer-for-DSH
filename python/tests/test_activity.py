@@ -9,8 +9,12 @@ import datetime as dt
 import json
 import os
 import shutil
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 from pcbforge import activity, project
 
@@ -61,7 +65,7 @@ class TestPureFunctions(unittest.TestCase):
 
 class TestCollect(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="act-")
+        self.root = _tmp.mkdtemp(prefix="act-")
         self.p = project.Project(self.root, name="t")
         self.p.ensure()
 
@@ -174,7 +178,7 @@ class TestPanelHelper(unittest.TestCase):
         """`_panel_activity` 遇到坏工程只能降级成空态，绝不让面板 500。"""
         from pcbforge.cli import _panel_activity
 
-        root = tempfile.mkdtemp(prefix="act-bad-")
+        root = _tmp.mkdtemp(prefix="act-bad-")
         try:
             p = project.Project(root, name="t")
             os.makedirs(p.path("journal"), exist_ok=True)

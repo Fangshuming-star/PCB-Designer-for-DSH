@@ -198,6 +198,7 @@ def health() -> dict:
 # --------------------------------------------------------------------------- #
 _SKIP_DIRS = {
     "node_modules", ".git", "__pycache__", ".venv", "venv", "env", "dist", "build",
+    "_tmp", "tests", "tmp",  # 测试夹具里的副本不是正式脚本
     "$recycle.bin", "system volume information", "windows", "winsxs", "cache.x64.3",
     "cache.model.2", "appdata", "programdata", ".cache", ".npm", ".pnpm-store",
 }
@@ -534,7 +535,8 @@ def ensure(project: str | None = None, launch_eda: bool = False,
     返回真实状态，不抛异常：
       {ok, ready, bridge:{port,status,edaConnected,edaWindowCount}, next:[...]}
     """
-    backend = os.environ.get("PCB_FORGE_EDA_BACKEND", "auto").strip().lower()
+    from . import settings as _settings
+    backend = _settings.backend()   # env 优先，其次 $DSH_HOME/.pcbforge/config.json
     if backend in ("none", "off", "disabled", "kicad", "altium"):
         return {"ok": False, "ready": False, "bridge": bridge_dict(None),
                 "started": False, "server": None, "node": None, "log": None,
@@ -612,6 +614,44 @@ def ensure(project: str | None = None, launch_eda: bool = False,
         result["windows"] = w.get("windows") or []
         result["eda_window_count"] = w.get("count", b["edaWindowCount"])
     return result
+
+
+def select_for_project(project_uuid: str) -> dict:
+    """多开 EDA 时按「当前打开的工程 uuid」选窗口，而不是用 bridge 的 active。
+
+    实测：一个客户端开两个窗口时，/execute 走的是 active 窗口；如果那不是目标工程，
+    所有 PCB 图元 API 会返回 null（报 "Cannot read properties of null"）。
+    """
+    h = find_bridge()
+    if not h:
+        return {"ok": False, "error": "bridge 未运行"}
+    port = h["port"]
+    if not project_uuid:
+        return {"ok": True, "windowId": h.get("activeWindowId"), "switched": False}
+    try:
+        ws = (eda_windows(port).get("windows") or [])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"读窗口失败：{e}"}
+    if len(ws) <= 1:
+        return {"ok": True, "windowId": (ws[0] or {}).get("windowId") if ws else None,
+                "switched": False}
+    probe_code = ("const p = await eda.dmt_Project.getCurrentProjectInfo();"
+                  "return {uuid: p && p.uuid};")
+    for w in ws:
+        wid = w.get("windowId")
+        if not wid:
+            continue
+        try:
+            select_window(wid, port)
+            res = execute(port, probe_code, timeout=15)
+        except Exception:  # noqa: BLE001
+            continue
+        cur = (res.get("result") or {}).get("uuid") if res.get("ok") else None
+        if cur == project_uuid:
+            return {"ok": True, "windowId": wid, "switched": True}
+    return {"ok": False, "error": "没有窗口打开目标工程",
+            "windows": [w.get("windowId") for w in ws],
+            "next": ["在 EDA 里打开目标工程，或关掉多余窗口"]}
 
 
 def probe() -> dict:

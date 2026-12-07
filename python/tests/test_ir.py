@@ -11,8 +11,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 from pcbforge import ir, model, project
 
@@ -40,7 +44,7 @@ def _board() -> model.Board:
 
 class TestBuilding(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="ir-")
+        self.root = _tmp.mkdtemp(prefix="ir-")
         self.p = project.Project(self.root, name="t")
         self.p.ensure()
 

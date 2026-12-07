@@ -4,8 +4,12 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import unittest
+
+try:  # 既能被 `-m unittest tests.x` 当包导入，也能被 discover 当顶层模块导入
+    from . import _tmp
+except ImportError:  # pragma: no cover - discover -s tests 时没有父包
+    import _tmp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -85,7 +89,7 @@ class TestCmdMetrics(unittest.TestCase):
             json.dump({"nets_total": 5, "nets_routed": 4, "ok": False}, f)
 
     def test_cmd_writes_metrics_and_reads_reports(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             self._project(tmp)
             code = metrics.cmd_metrics(argparse.Namespace(
                 project=tmp, baseline="", save_baseline=False))
@@ -104,7 +108,7 @@ class TestCmdMetrics(unittest.TestCase):
             self.assertFalse(rep["baseline"]["loaded"])
 
     def test_cmd_baseline_roundtrip(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             self._project(tmp)
             code = metrics.cmd_metrics(argparse.Namespace(
                 project=tmp, baseline="", save_baseline=True))
@@ -121,7 +125,7 @@ class TestCmdMetrics(unittest.TestCase):
             self.assertAlmostEqual(rep["deltas"]["hpwl"], 0.0, places=3)
 
     def test_cmd_missing_board(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with _tmp.tempdir() as tmp:
             self.assertEqual(metrics.cmd_metrics(
                 argparse.Namespace(project=tmp, baseline="", save_baseline=False)), 2)
 
