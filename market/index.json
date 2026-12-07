@@ -110,6 +110,18 @@
           "engines": {
             "dsh": ">=0.2.2-rc.5"
           }
+        },
+        {
+          "version": "1.7.1",
+          "publishTimestamp": 1796666878,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH",
+            "commit": "56e0dcddf36a256e02eeceabd231cda0e95cebc8"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
         }
       ]
     }
