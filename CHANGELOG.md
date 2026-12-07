@@ -4,6 +4,26 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] — 2026-12-08
+
+### Fixed — 布局（Python 3.10/3.12 分叉导致的误报）
+- `auto_place` 收尾新增 `_resnap_connectors()`：块级阵列 / 精细 pass 可能把已贴边的连接器
+  （J1–J4）挤到板内，旧逻辑只按初始化阶段的 `conn_report` 复核，于是同一块板在 3.10 上报
+  `connector_edge_unmet`、在 3.12 上通过。现在收尾时对「离边超过 `edge_max`」的连接器按偏好边
+  重新 `_scan_edge`，贴不回边才保留原位，并同步刷新 `connector_edge` 报告（`kept=true`）。
+  根因：3.10 与 3.12 的浮点分叉先改变阵列形状，再让 J4 被 `_legalize` 推到板内（d=7.696），
+  并非连接器算法本身出错。
+
+### Fixed — CI
+- `node --test tests/` 在 CI 的 Node 22 上按目录分发会报 `Cannot find module '…/tests'`，
+  `.github/workflows/ci.yml` 与 `package.json` 的 `test` 脚本都改成显式文件
+  `tests/plugin.test.mjs tests/panel.test.mjs`。
+
+### Verified（本机 · Windows 11 / Python 3.10.11 与 3.12.14 / Node 26.13.1）
+- Python 引擎单测两版本各 **323 passed / 0 failed**（3.10：8 skip；3.12：5 skip）。
+- `test_place.TestBlockArrayBench.test_all_blocks_pack_into_arrays` 在 3.10 上由 FAIL 转 PASS。
+- Node 单测 9 + 12 pass，`node scripts/check.mjs` 12/12（python 子进程在沙箱内 SKIP，另行人工复核）。
+
 ## [1.7.0] — 2026-12-08
 
 ### Changed — 合并两条并行主线（1.6.0-research × 1.6.5）

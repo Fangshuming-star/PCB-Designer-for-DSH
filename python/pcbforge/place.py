@@ -1035,6 +1035,48 @@ def _place_connectors(board: Board, occ: _Occupancy, opts: PlaceOptions,
     return placed, report
 
 
+def _resnap_connectors(board: Board, occ: _Occupancy, opts: PlaceOptions) -> dict[str, str]:
+    """收尾重贴边：后期阵列/精细 pass 可能把已贴边的连接器挤到板内。
+
+    这里对所有「离边超过 edge_max」的连接器，按连接器偏好边重新 `_scan_edge`；
+    找到合法贴边位就挪回去，找不到就保持原位（不新增失败，也不吞掉原有失败）。
+    返回 {ref: edge} 供调用方刷新 connector_edge 报告。
+    """
+    moved: dict[str, str] = {}
+    used: dict[str, int] = {e: 0 for e in EDGES}
+    for f in sorted(board.footprints, key=lambda f: f.ref):
+        if f.locked or is_module_socket(f) or not is_connector(f):
+            continue
+        try:
+            cur = f.courtyard_bbox()
+        except KeyError:
+            continue
+        if geom.dist_bbox_boundary(cur, board.outline) <= opts.edge_max + 1e-9:
+            continue
+        prev = (f.x, f.y, f.angle)
+        occ.drop(f.ref)
+        spot = None
+        hit_edge = ""
+        hit_angle = 0.0
+        for edge in _edge_preference(connector_kind(f), occ.bb, used):
+            for angle in _angles_for_edge(f, edge):
+                spot = _scan_edge(f, f.ref, edge, angle, occ, prefer="start")
+                if spot is not None:
+                    hit_edge, hit_angle = edge, angle
+                    break
+            if spot is not None:
+                break
+        if spot is None:
+            f.x, f.y, f.angle = prev
+            occ.add(f.ref, cur)
+            continue
+        f.x, f.y, f.angle = spot[0], spot[1], hit_angle
+        occ.add(f.ref, _courtyard_at(f, f.x, f.y, f.angle, f.side))
+        used[hit_edge] = used.get(hit_edge, 0) + 1
+        moved[f.ref] = hit_edge
+    return moved
+
+
 # --------------------------------------------------------------------------- #
 # 收尾：整齐 / 对称（用户 2026-12-06：「要足够整齐对称」）
 # --------------------------------------------------------------------------- #
@@ -2974,6 +3016,8 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
         occ.keepouts = _keepouts(board, opts)
         keepout_missing = _inductor_keepout_check(board)
 
+    resnapped = _resnap_connectors(board, occ, opts) if opts.connector_edge else {}
+
     outside = _outside_report(board, bb, poly)
     # `unplaced` 只统计**最终真的不合法**的器件：板外 / 压 keepout / 参与重叠。
     # 不能把 legalize 过程中的临时失败直接当 unplaced——J2 这类长条模块座曾经
@@ -3009,6 +3053,16 @@ def auto_place(board: Board, rules: RuleSet | None = None, opts: PlaceOptions | 
             if ref in connector_edges:
                 connector_edges[ref]["edge"] = rec.get("edge")
                 connector_edges[ref]["kept"] = bool(rec.get("kept"))
+        for ref, edge in resnapped.items():
+            rec = connector_edges.get(ref)
+            if rec is None:
+                continue
+            rec["edge"] = edge
+            rec["kept"] = True
+            rec["ok"] = True
+            rec["distance"] = round(geom.dist_bbox_boundary(
+                next(f for f in board.footprints if f.ref == ref).courtyard_bbox(),
+                board.outline), 3)
     density = _density_stats(board, bb, opts.max_density)
 
     edge_bad = [r for r, rec in connector_edges.items() if not rec.get("ok")] \

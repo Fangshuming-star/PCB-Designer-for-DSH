@@ -1550,7 +1550,7 @@ def _sch_steps(project: str, design: dict, args, state: dict) -> list[dict]:
 
     add("create-project", "create_project",
         _js(_JS_CREATE_PROJECT, FRIENDLY=friendly, NAME=safe,
-            DESC=f"PCB Forge 1.7.0 edacli 生成：{friendly}"),
+            DESC=f"PCB Forge 1.7.1 edacli 生成：{friendly}"),
         min(timeout_default, 180000))
     components = design["components"]
     grid = _sch_grid(len(components))

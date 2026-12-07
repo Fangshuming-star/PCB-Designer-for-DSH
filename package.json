@@ -1,6 +1,6 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "type": "module",
   "description": "PCB Forge for DeepSeek Harness: JLC EDA native direct drawing (schematic placement + PCB built straight from board.json: library parts, pad nets, outline, tracks, vias, read-back verification) + JLC 45° autoRouting via start/poll; combo workflow (schematic-only / PCB-only / both); design IR, explainable module partitioning, two-level (floorplan + intra-block) layout, layout-reuse library, quantitative metrics, official EasyEDA Pro CLI channel; passive-row packing, block-array grid layout, multi-agent task tree, engineering audit, P0-P9 gates. Ships 28 pcb_* tools.",
   "author": "pcb-forge contributors",
@@ -86,7 +86,7 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test tests/"
+    "test": "node --test tests/plugin.test.mjs tests/panel.test.mjs"
   },
   "dependencies": {
     "ws": "8.18.0"

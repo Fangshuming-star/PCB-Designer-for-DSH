@@ -34,7 +34,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Plugin JS tests
-        run: node --test tests/
+        run: node --test tests/plugin.test.mjs tests/panel.test.mjs
 
       - name: Packaging check
         run: node scripts/check.mjs
