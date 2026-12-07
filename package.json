@@ -1,8 +1,8 @@
 {
   "name": "dsh-pcb-forge",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "type": "module",
-  "description": "PCB Forge for DeepSeek Harness: JLC EDA schematic placement + native PCB drawing + JLC autoLayout/45° autoRouting; combo workflow (schematic-only / PCB-only / both); multi-agent task tree, engineering audit, P0-P9 gates. Ships 21 pcb_* tools.",
+  "description": "PCB Forge for DeepSeek Harness: JLC EDA schematic placement + native PCB drawing + JLC autoLayout/45° autoRouting; combo workflow (schematic-only / PCB-only / both); design IR, explainable module partitioning, two-level (floorplan + intra-block) layout, layout-reuse library, quantitative metrics, official EasyEDA Pro CLI channel; multi-agent task tree, engineering audit, P0-P9 gates. Ships 28 pcb_* tools.",
   "author": "pcb-forge contributors",
   "license": "MIT",
   "homepage": "https://github.com/Fangshuming-star/PCB-Designer-for-DSH#readme",
@@ -23,7 +23,11 @@
     "gerber",
     "autorouter",
     "drc",
-    "pcb-layout"
+    "pcb-layout",
+    "design-ir",
+    "floorplan",
+    "placement-reuse",
+    "metrics"
   ],
   "main": "./plugin/index.mjs",
   "icon": "./icon.svg",
@@ -57,7 +61,9 @@
     "LICENSE",
     "!python/**/__pycache__",
     "!python/**/*.pyc",
-    "!python/tests/_tmp"
+    "!python/tests/_tmp",
+    "scripts",
+    "tests"
   ],
   "dsh": {
     "id": "pcb-forge",
@@ -78,6 +84,6 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test tests/"
+    "test": "node --test tests/*.test.mjs"
   }
 }

@@ -26,13 +26,20 @@
    | P3 | datasheet-analyst | `datasheets/manifest.json` | 中高风险 100% `ok/parsed`，每条带页码 |
    | P3.5 | footprint-auditor | `reports/footprint-audit.md` | 网表引脚 ↔ 焊盘逐脚一致 |
    | P4 | schematic-drafter | `design.json` | components/nets 齐、ERC 0 error |
-   | P5 | placement-engineer | `board.json` + `checks/place.json` | overlaps=0、无越界 |
+   | P5 | placement-engineer | `board.json` + `checks/place.json`（两级布局时另有 `checks/{modules,floorplan,intra}.json`）+ `checks/metrics.json` | overlaps=0、无越界、每块有 reasons、指标不劣于基线 |
    | P6 | router | `board.json` + `checks/route.json` | nets_failed=0、DRC error=0 |
    | P7 | verifier | `reports/verify.md` | 结论 PASS |
    | P8 | 三评审 | `reviews/{pcb,manufacturing,project}.json` | 三份 verdict 均为 pass |
    | P9 | lead | `release/SHA256-files.json` | freeze 校验通过 |
 
    从 P4 到 P5 的落地命令：`python -m pcbforge netlist <proj> --from design.json` 导入网表，再 `python -m pcbforge board <proj>` 生成 `board.json`；P5 的输入就是这一步的产物。
+
+   **1.6.0 两级布局（可选，强化 P5/P6 证据）**：`pcb_ir action=export`（固化可 diff 的事实）→
+   `pcb_modules`（可解释分区）→ `pcb_floorplan` → `pcb_intra`，或一次 `pcb_place hier=true`；
+   首版跑完 `pcb_metrics save_baseline=true`，P6 布线后再 `pcb_metrics` 对比基线。
+   新工具**默认只读**（`apply` / `yes` / `save_baseline` 才是写盘动作）——派活时必须写明谁批准 apply，
+   并要求先 checkpoint。布局复用命中时（`pcb_reuse action=search`）套用后必须重跑 DRC。
+   官方 CLI 通道 `pcb_edacli` 与 `pcb_eda`/`pcb_gateway` 是并列的两条通道，别混用。
 
 4. **派活纪律**：一次只派一个角色、一个块；消息里只附工程路径、该角色输入文件清单与任务边界，不附上一角色的聊天记录；要求结论落文件，不接受「我看过了」「肯定没问题」。
 5. **否决条件（不得进下一阶段）**：spec 缺节或 TBD 超 3；功能块缺 `purpose/inputs/outputs/key_parts`；接口只发不收；`parts.csv` 缺 `mpn/footprint/datasheet/value`；中高风险器件无手册证据；网表引脚与封装焊盘不一致；`design.json` 有单引脚网络或网络冲突；布局重叠或越板框；`nets_failed>0` 或 DRC error>0；verifier 非 PASS；任一评审 fail；freeze 缺失或哈希不符。
@@ -52,6 +59,9 @@
 ## 自检清单
 - [ ] `spec.yaml` 8 节齐全，TBD ≤3，每条规则有 `source`。
 - [ ] 每阶段产物存在、`checks/gate-<P>.json` 为 pass、`stale=0`。
+- [ ] 用了两级布局的工程：`checks/modules.json` 每块有 reasons，`checks/floorplan.json`/`intra.json` 与
+  `checks/metrics.json` 齐全，且指标与基线对比无变差。
+- [ ] 写盘类操作（`*.apply` / `edacli yes` / `reuse apply`）都有 checkpoint 与批准记录。
 - [ ] 派活消息没有夹带上一角色聊天记录，输入文件清单可核对。
 - [ ] 否决/回退均有 `journal` + 证据 + 责任角色 + 重做范围。
 - [ ] 同一判据连续两版豁免后，第 3 次已改设计；问题关闭率 100%。
@@ -60,6 +70,8 @@
 - [ ] freeze 清单完整，`verify` 无缺失/变更，文件版本一致。
 - [ ] 每条对外结论可回链到文件 + 行/坐标 + 手册第 X 章。
 - [ ] 没有把 subagent 自述、聊天记录、口头保证当证据。
+- [ ] 没有用 `pcb_modules`/`pcb_floorplan` 的结果反向改 P1 需求而不留痕；没有把两级布局的半成品当布局完成。
+- [ ] `pcb_edacli` 没有绕过人门控去打开/写用户工程（默认 headless + dry-run，`yes` 需明确同意）。
 
 ## 禁止事项
 - 禁止跳过门控或伪造 gate 结果；禁止改 `checks/*.json` 的结论字段。

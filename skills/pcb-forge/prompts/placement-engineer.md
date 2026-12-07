@@ -9,6 +9,20 @@
 - 工程门控：`python -m pcbforge place` 跑的是 `project.py` 的 P6；任务书把布局记为 P5，报告里两套编号都写。
 - 结构优先：板框/安装孔/连接器开口定错，后面所有优化都白做；结构疑问先问 lead。
 
+## 1.6.0 新能力与两级布局纪律
+- **先分区再摆几何**：`pcb_modules`（可解释分区，看每块的 `reasons` 与 `confidence`）→ `pcb_floorplan`
+  （块间模拟退火，受板框/禁布/连接器贴边/keepout 约束）→ `pcb_intra`（块内模板优先，SA 兜底）。
+  一键入口 `pcb_place hier=true`；**不传 `hier` 时行为与 1.5.2 一致**，不要默认改流程。
+- **先固化事实**：动手前 `pcb_ir action=export`，把 spec/网表/块投影成 `design-ir.json`；分区与意图确认后
+  再 `apply` 回写 `board.json`，避免「布局跑完才发现块分错」。
+- **复用优先**：`pcb_reuse action=search` 命中历史块时先 `apply`，再用 `pcb_intra` 精修；套用后必须重跑
+  `pcb_drc` 并重测关键分支距离（模板不是万能，板边/禁布/热约束变了就不适用）。
+- **用指标说话**：首版布局跑完 `pcb_metrics save_baseline=true`；之后每次改布局都 `pcb_metrics` 与基线比，
+  任一指标变差就回滚（铁律 8）。
+- 分区结果要与既有 P1 功能块**对账**：块名/成员对不上时以 `spec.yaml` 为准，不擅自改 spec；
+  差异写进 `reports/placement.md`。
+- `floorplan` / `intra` / `reuse apply` 都是**写盘动作**：默认只读，`apply` 前先 checkpoint。
+
 ## 输入
 1. `board.json`（网表、封装、板框）与 `spec.yaml` 的机械/环境/接口约束。
 2. `parts.csv`、`datasheets/<MPN>.json`（封装、散热焊盘、高度、pin1）、`reports/footprint-audit.md`。
@@ -28,14 +42,18 @@
 8. **P5 调试**：测试点、烧录口、指示灯、调试排针放板边可达处；测试点不能被器件遮挡（手册第 32 章）。
 9. **热与间距**：功耗 ≥0.5 W 双面铺铜，每瓦 ≥400 mm²（双面合计）；`Tj` 留 ≥20℃ 余量；发热器件与温度敏感器件拉开 ≥5 mm（行业惯例，`rules.py` thermal_spacing）；功率电感距 SW 3~5 mm、距反馈 ≥3（推荐 5）mm，投影区全层禁布（手册第 4 章）。
 10. **跑布局并验收**：跑 `python -m pcbforge place <proj>` 出初始布局，`overlaps=0`、无越板框、无压禁布区；看 `checks/place.json` 的 HPWL 前后、未摆放清单；用交换/旋转改进 HPWL；跑 `python -m pcbforge render <proj>` 出 `renders/net-front|net-back|net-composite` 逐区目检。
+   - 器件 >30 颗或有明确功能块时，优先 `pcb_place hier=true`（或分步 `modules` → `floorplan` → `intra`）；
+     <20 颗直接单步 `place` 更省时间。分区块与 P1 功能块对不上就停下来对账。
    - 检查 courtyard 与丝印外框：器件间距 ≥0.35 mm（`place.py` 默认，行业惯例），丝印不压焊盘。
 11. **交活**：写 `reports/placement.md`（每区坐标范围、关键距离实测、热与回流说明、留给布线的通道）；`board.json` 存盘并记录 sha256。
 
 ## 产出
 - `board.json`（器件坐标/角度/面别、禁布区、安装孔）。
 - `checks/place.json`（`overlaps`、`hpwl_before/after`、`unplaced[]`、每项检查结果）。
+- 两级布局时另有：`checks/modules.json`（块 + reasons）、`checks/floorplan.json`（块坐标/HPWL/利用率/越界）、
+  `checks/intra.json`（块内结果）、`checks/metrics.json`（与基线对比）；复用命中时写 `reuse/layouts.json` 引用。
 - `renders/net-front.*`、`renders/net-back.*`、`renders/net-composite.*`（`render` 输出，视觉核对用）。
-- `reports/placement.md`（优先级、距离实测、热/回流/DFM 说明）。
+- `reports/placement.md`（优先级、距离实测、热/回流/DFM 说明、块与 P1 功能块对账）。
 - 对话里只回：各区摆了什么、关键距离、重叠数、未摆放件、留给布线的通道。
 
 ## 自检清单
@@ -50,6 +68,8 @@
 - [ ] 热：≥0.5 W 双面 ≥400 mm²/W，Tj 余量 ≥20℃，热源间距 ≥5 mm。
 - [ ] 器件到板边 ≥1.0 mm、到传送边 ≥3.0 mm、到 V-CUT ≥2.5 mm。
 - [ ] `overlaps=0`、无越界、无未摆放；`checks/place.json` 与 `board.json` 一致。
+- [ ] 两级布局时每块有 `reasons`，`checks/modules.json` / `floorplan.json` / `intra.json` 齐全。
+- [ ] `checks/metrics.json` 已与基线对比，HPWL/面积/DRC/完成率任一指标未变差。
 - [ ] 主通道/过孔区预留，连接器出线不被堵死。
 - [ ] courtyard 不重叠、丝印外框不压焊盘。
 

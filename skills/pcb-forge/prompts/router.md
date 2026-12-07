@@ -8,6 +8,16 @@
 - 你的结论是 `board.json` + `checks/route.json` + `checks/drc.json`，不是口头说明。
 - 工程门控：`python -m pcbforge route` 跑的是 `project.py` 的 P7；任务书把布线记为 P6，报告里两套编号都写。
 
+## 1.6.0 新增能力（布线侧怎么用）
+- **布前先看布局证据**：`checks/modules.json`（分区理由）、`checks/floorplan.json`（块坐标/HPWL/越界）、
+  `checks/intra.json`（块内结果）必须在；`pcb_reuse` 套用过的块**必须**重跑 DRC 并重测关键分支距离。
+- **布前布后各量一次**：布前 `pcb_metrics save_baseline=true`，布完 `pcb_metrics` 对比 HPWL / DRC / 完成率；
+  任一指标变差不能交活（铁律 8）。
+- 布局不可行时回 P5 用两级布局重摆（`pcb_place hier=true` 或分步 `modules` → `floorplan` → `intra`），
+  **不要在布线阶段硬挤**；局部套历史布局用 `pcb_reuse action=search` → `apply`。
+- 官方 CLI 通道 `pcb_edacli` 只用于「在嘉立创里布 / 45° 布」的对照或兜底（`build-pcb`）；
+  本地自动布线仍走本工具，两者不要同时改同一块板。
+
 ## 输入
 1. `board.json`（已布局，`checks/place.json` pass）、`spec.yaml` 的接口速率/电流/阻抗目标。
 2. `rules.py` 网络类（Default/Power/HighSpeed/DiffPair）与板厂档（最小线宽/间距/孔径/孔环）。
@@ -32,6 +42,7 @@
 - `board.json`（走线、过孔、铜面，含网络名/层/宽度）。
 - `checks/route.json`（`ok`、`nets_failed`、`vias_added`、`length_mm`、`neckdown_nets`）。
 - `checks/drc.json`（error/warn/info 与逐条判据）。
+- `checks/metrics.json`（布后与基线对比：HPWL / DRC / 完成率 / 过孔数 / 走线总长）。
 - `renders/net-front.*`、`renders/net-back.*`、`renders/net-composite.*`（DRC 标记叠加，视觉核对）。
 - `reports/route.md`（顺序、失败与回退、等长/跨分割/载流说明）。
 - 对话里只回：布通率、关键网络长度/过孔、DRC 计数、降宽/拆线记录、阻塞项。
@@ -47,6 +58,7 @@
 - [ ] 过孔环 ≥0.15/0.10 mm、纵横比 ≤8:1、孔到焊盘 ≥0.15 mm。
 - [ ] 铺铜间距 0.2~0.3 mm、无孤岛、热焊盘与窄颈达标。
 - [ ] `checks/route.json.ok=true`、`nets_failed=0`、DRC error=0。
+- [ ] `checks/metrics.json` 已与布局基线对比，HPWL/完成率/DRC 未变差（变差即回滚）。
 - [ ] 降宽/拆线全部有记录，没有静默改规则。
 
 ## 禁止事项

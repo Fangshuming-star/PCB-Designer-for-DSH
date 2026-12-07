@@ -286,7 +286,7 @@ await eda.sch_Drc.check(true, false, true);          // [{type,count}, ...] 分�
 ```powershell
 cd python
 python -m unittest tests.test_eda -v     # 27 项，全部 mock，不连 EDA
-python -m unittest discover -s tests     # 全量（当前 160+ 项）
+cd python && python3 -m unittest discover -s tests     # 全量（当前 296 项）
 ```
 
 `tests/test_eda.py` 覆盖：候选路径（env / 仓库 scripts / easyeda-api-skill / 有界遍历）、
@@ -294,6 +294,95 @@ python -m unittest discover -s tests     # 全量（当前 160+ 项）
 `pcb_gateway` 必须调 `bridge ensure`、`pcb_eda` 存在、CLI 位置参数顺序、计划生成
 （design.json / parts.csv / BOM / 分页）、dry-run 不执行写 JS、import dry-run/非 zip 拒绝、
 status/project/shot 的数据形状与空文档诊断。
+
+## 官方命令行客户端（CLI）通道：`pcb_edacli`
+
+> 1.6.0 新增的**第三条**通道。嘉立创EDA专业版桌面客户端自带命令行客户端（`lceda-pro` 国内版 /
+> `easyeda-pro` 国际版），官方专门给 AI 写了指南：
+> <https://prodocs.lceda.cn/storage/texts/api/guide/cli-for-ai.md>。
+> 本文只写**本插件怎么用它**，命令细节以官方指南和本机 `lceda-pro --help` 为准。
+
+### 三条通道别混
+
+| 通道 | 工具 | 需要什么 | 适合 |
+|---|---|---|---|
+| 扩展 API + 本机 bridge | `pcb_gateway` / `pcb_eda` | 客户端里装 Run API Gateway 扩展并勾「允许外部交互」+ 桥进程 | 当前 GUI 会话的读写、截图 |
+| **官方 CLI** | `pcb_edacli` | 只装桌面客户端本身（**不用装扩展**） | 批量建原理图/PCB、跑 JS、导网表/BOM/图 |
+| 本地引擎 | `pcb_place` / `pcb_route` / … | 什么都不用 | 离线计算、校验、断网兜底 |
+
+> CLI 通道的优势是不用装扩展、不用开外部交互端口；劣势是它同样要求**客户端在跑**（除了
+> `--help` / `doctor` / `doc api` / `format validate` 这些不需要编辑器窗口的命令）。
+
+### 环境准备（在装了客户端的机器上）
+
+```bash
+lceda-pro --help            # 有输出就说明装好了；Windows 是 C:/Program Files/easyeda-pro/easyeda-pro.exe
+lceda-pro doctor            # connected:true 表示有编辑器窗口在跑
+lceda-pro mode query        # 建议 half_offline（半离线）+ 本地 .eprj3 工程
+```
+
+找不到可执行文件时，用环境变量指过去（本插件会自动探测 `lceda-pro` → `easyeda-pro` → 该变量）：
+
+```bash
+# Windows（Git Bash）
+export PCB_FORGE_EDA_EXE="C:/Program Files/easyeda-pro/easyeda-pro.exe"
+# macOS / Linux
+export PCB_FORGE_EDA_EXE="/Applications/easyeda-pro.app/Contents/MacOS/easyeda-pro"
+```
+
+### 子命令
+
+```bash
+pcbforge edacli <proj> doctor               # 探测可执行文件/版本/连接状态
+pcbforge edacli <proj> open [--path X.eprj3] [--headless]
+pcbforge edacli <proj> sessions
+pcbforge edacli <proj> invoke --code-file run.js --args '{"a":1}' [--timeout 600000]
+pcbforge edacli <proj> validate --file P1.esch2
+pcbforge edacli <proj> build-sch            # 生成 9 步原理图 JS 并（可选）执行
+pcbforge edacli <proj> build-pcb [--mode api|file]
+pcbforge edacli <proj> close --destroy
+pcbforge edacli <proj> workflow --mode schematic|pcb|both
+```
+
+> 参数顺序：`edacli <proj> <sub>` 和 `edacli <sub> <proj>` **两种写法都支持**（Host 侧工具按子命令在前拼）。
+
+### 安全性：默认 dry-run
+
+**不加 `--yes` 就只生成脚本 + 证据，不调用客户端**：
+
+- 生成的 JS 落在 `<proj>/checks/edacli/stepNN_*.js`，可以人工审阅、改完再 `invoke`；
+- `checks/edacli.json` 记录每一步的计划 argv、真实信封、警告与排障提示；
+- `reports/edacli.md` 是人读报告。
+
+加 `--yes` 才真正执行；执行前后由插件自己管会话：用完 `close --destroy`，不会给用户留一堆窗口。
+
+### `build-sch` 生成什么（遵守官方指南 §9.5）
+
+9 个步骤，顺序和依赖都是官方工作流要求的：
+
+| 步骤 | 做什么 |
+|---|---|
+| `step00_create_project` | `dmt_Project.createProject` → `openProject` → `waitForReady` → 建原理图/页/PCB/板 |
+| `step01_place_NN` | **SCH Source API** `sch_SourcePrimitiveComponent.add` 分批落位（20–25 件/批）→ `get` 回读 → `sch_SourcePin.getGeometry()` 取引脚 |
+| `step02_wire_NN` | 用上一步读到的**真实引脚几何**画线（`sch_SourcePrimitiveWire.add`） |
+| `step03_persist` | `SCH_SourceDocument.waitForPersistReady`（60 s，超时升到 120 s 重试一次） |
+| `step04_consistent` | `SCH_Document.waitForAllDocsConsistent()`（画布重建屏障） |
+| `step05_sch_drc` | `sch_Drc.check(true,false,false)` |
+| `step06_netlist` / `step07_bom` / `step08_png` | 导出网表 / BOM / 原理图 PNG |
+
+**硬规则**：引脚坐标一律从 `getGeometry()` 读，**不许自己算**（官方指南 §2.4 明确禁止）；这也是
+本插件「不许凭几何猜连接」的一贯纪律。批大小 20–25 件/次是为了不超过单次 invoke 的超时预算。
+
+### 常见故障（官方指南 §13）
+
+| 现象 | 处理 |
+|---|---|
+| `doctor` 返回 `connected:false` | 客户端没开编辑器窗口：先启动客户端，或 `open --yes` 自己建一个会话 |
+| `versionMatch:false` | 重启编辑器；仍不行就升级客户端 |
+| `--code` 报 `ENAMETOOLONG` | 用 `--code-file`（插件生成脚本一律走文件，不会踩） |
+| 写文件被拒 | 目标不在 `APP_PROJECT_DIR` 白名单：先 `SYS_FileSystem.getProjectsPaths()` 看允许的根 |
+| `invoke` 超时 | `--timeout` 调大（上限 86400000 ms），并把大批次拆小 |
+| 文档与 `--help` 不一致 | **以本机 `--help` 为准**，官方文档会滞后 |
 
 ## JLC 主工作流：原理图 + PCB 都在嘉立创
 

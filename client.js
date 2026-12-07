@@ -1,68 +1,106 @@
 /**
  * dsh-pcb-forge 客户端面板（左侧导航「PCB Forge」整页）
  *
- * v1.4.0：从「文字列表」改为「图形化工作台」。
- *  - 门控图 / 网络拓扑 / 器件-网络关系矩阵 / DRC 热力 / 策略雷达 / 优先级条形图
- *    全部由 Host 侧 Python 自绘 SVG（离线，不引 Mermaid/D2/图表库）；
+ * v1.6.0：首屏改为 GitHub 贡献热力图形（深色主题）。
+ *  - 活动数据只读 /api/pcb-forge/state 的 activity 字段（契约 docs/INTEGRATION-1.6.0.md
+ *    §3.7）：days[{date,count,level,kinds}] / total / streak / recent / level_scale；
+ *    缺字段或空数据一律降级为空态提示，不抛错、不白屏；
+ *  - 7 行（周一…周日）× 26 周列方格、5 级 GitHub 深色色阶、月份/星期标签、
+ *    悬浮 tooltip、点击某天筛选「最近事件」、底部图例 + 总数/连续天数；
+ *  - 保留 v1.4.0 的全部能力：门控图 / 网络拓扑 / 器件-网络关系矩阵 / DRC 热力 /
+ *    策略雷达 / 优先级条形图（Host 侧 Python 自绘 SVG，离线，不引图表库）；
  *  - 布线策略：方法勾选 + 六轴滑条 + 拖拽排序；POST 保存到 board.json.route.policy，
  *    下一次 pcb_route 生效；
  *  - 布线进度：读 checks/route-progress.json，显示 done/total、当前网络、ETA，可取消；
- *  - 没有 renders 时显示「先跑 pcb_render」空态，不再把 404 当图片渲染成破图。
+ *  - 三视图渲染、JLC 工作流按钮（schematic/pcb/both）、停止/刷新；
+ *  - 没有 renders 时显示「先跑 pcb_render」空态，不把 404 当图片渲染成破图。
  *
- * 数据全部走 Host 插件注册的同源路由；不联网。
+ * 数据全部走 Host 插件注册的同源路由；不联网、不引 CSS、不引第三方库，
+ * 全部 inline style；React 来自宿主模块表。纯函数挂在 window.__pcbForgePanel 供
+ * tests/panel.test.mjs 读取。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-pcb-forge',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useState } = React
+    const { useCallback, useEffect, useState } = React
 
+    // GitHub 深色调色板：全页统一，卡片/边框/文字/主色都从这里取。
+    const GH = {
+      bg: '#0d1117',
+      card: '#161b22',
+      line: '#30363d',
+      lineSoft: '#21262d',
+      text: '#c9d1d9',
+      dim: '#8b949e',
+      title: '#f0f6fc',
+      accent: '#58a6ff',
+      green: '#3fb950',
+      red: '#f85149',
+      orange: '#d29922',
+      purple: '#bc8cff',
+      teal: '#39c5cf',
+    }
     const C = {
-      pass: '#2f9e63',
-      fail: '#d84a4a',
-      blocked: '#c98a1a',
-      stale: '#a08820',
-      pending: '#666',
-      run: '#3d8fd1',
-      ink: '#e8e8e8',
-      dim: '#9a9a9a',
+      pass: GH.green,
+      fail: GH.red,
+      blocked: GH.orange,
+      stale: '#bb8009',
+      pending: '#6e7681',
+      run: GH.accent,
+      ink: GH.text,
+      dim: GH.dim,
     }
     const S = {
-      root: { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, height: '100%', overflow: 'auto', fontSize: 12, color: C.ink },
+      root: { display: 'flex', flexDirection: 'column', gap: 12, padding: 14, height: '100%', overflow: 'auto', fontSize: 12, color: GH.text, background: GH.bg, colorScheme: 'dark' },
       hdr: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
-      title: { fontWeight: 700, fontSize: 16, letterSpacing: 0.2 },
-      sub: { opacity: 0.7, fontSize: 11, marginTop: 2 },
-      btn: { border: '1px solid #3a3a3a', background: '#1a1a1a', color: 'inherit', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11 },
-      btnPri: { border: '1px solid #2f7d55', background: '#1f7a4d22', color: 'inherit', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11, fontWeight: 600 },
-      btnDanger: { border: '1px solid #7d2f2f', background: '#a4262c22', color: '#e8b0b0', borderRadius: 6, padding: '4px 9px', cursor: 'pointer', fontSize: 11 },
+      title: { fontWeight: 700, fontSize: 16, letterSpacing: 0.2, color: GH.title },
+      sub: { color: GH.dim, fontSize: 11, marginTop: 2 },
+      btn: { border: `1px solid ${GH.line}`, background: GH.lineSoft, color: GH.text, borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 11, lineHeight: 1.5 },
+      btnPri: { border: '1px solid #1f6feb', background: '#1f6feb', color: '#ffffff', borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 11, fontWeight: 600, lineHeight: 1.5 },
+      btnDanger: { border: '1px solid #da3633', background: 'rgba(218,54,51,0.12)', color: '#ff7b72', borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 11, lineHeight: 1.5 },
       row: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' },
-      tab: { border: '1px solid #3a3a3a', background: 'transparent', color: 'inherit', borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11 },
-      tabOn: { border: '1px solid #4a8', background: '#4a8a3a22', color: 'inherit', borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11, fontWeight: 600 },
-      sec: { border: '1px solid #303030', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8, background: '#151515' },
-      secT: { fontWeight: 700, fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-      muted: { opacity: 0.62 },
-      mono: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 10.5, opacity: 0.72 },
-      img: { width: '100%', borderRadius: 8, border: '1px solid #333', background: '#0b1a14', display: 'block' },
-      empty: { border: '1px dashed #3d3d3d', borderRadius: 10, padding: '22px 14px', textAlign: 'center', color: C.dim, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' },
-      card: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(76px,1fr))', gap: 8 },
-      metric: { border: '1px solid #303030', borderRadius: 8, padding: '7px 9px', background: '#191919' },
-      metT: { fontSize: 10, opacity: 0.6 },
+      tab: { border: `1px solid ${GH.line}`, background: GH.bg, color: GH.text, borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11 },
+      tabOn: { border: '1px solid #1f6feb', background: 'rgba(31,111,235,0.18)', color: GH.title, borderRadius: 999, padding: '3px 11px', cursor: 'pointer', fontSize: 11, fontWeight: 600 },
+      sec: { border: `1px solid ${GH.line}`, borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 10, background: GH.card },
+      secT: { fontWeight: 700, fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, color: GH.title, flexWrap: 'wrap' },
+      muted: { color: GH.dim },
+      mono: { fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: 10.5, color: GH.dim },
+      img: { width: '100%', borderRadius: 8, border: `1px solid ${GH.line}`, background: '#010409', display: 'block' },
+      empty: { border: `1px dashed ${GH.line}`, borderRadius: 10, padding: '22px 14px', textAlign: 'center', color: GH.dim, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center', background: GH.card },
+      card: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(82px,1fr))', gap: 8 },
+      metric: { border: `1px solid ${GH.line}`, borderRadius: 8, padding: '7px 9px', background: GH.bg },
+      metT: { fontSize: 10, color: GH.dim },
       metV: { fontSize: 17, fontWeight: 700, marginTop: 1 },
       grid10: { display: 'grid', gridTemplateColumns: 'repeat(10,1fr)', gap: 4, minWidth: 420 },
       gate: { borderRadius: 6, padding: '5px 4px', textAlign: 'center', border: '1px solid', fontSize: 10, cursor: 'help' },
-      svgBox: { background: '#fff', borderRadius: 8, overflow: 'hidden', minHeight: 40 },
-      item: { borderLeft: '3px solid #444', paddingLeft: 8, marginBottom: 6, lineHeight: 1.45 },
-      err: { color: '#e6a0a0', whiteSpace: 'pre-wrap' },
-      chip: { display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid #3a3a3a', borderRadius: 999, padding: '2px 8px', fontSize: 10.5 },
-      slider: { width: '100%', accentColor: '#3d8fd1' },
-      dragRow: { display: 'flex', alignItems: 'center', gap: 6, border: '1px solid #333', background: '#1b1b1b', borderRadius: 6, padding: '4px 7px', marginBottom: 4, cursor: 'grab', fontSize: 11 },
-      lane: { border: '1px solid #303030', borderRadius: 8, padding: 8, background: '#121212' },
-      bar: { height: 8, background: '#262626', borderRadius: 999, overflow: 'hidden' },
-      barFill: { height: '100%', background: 'linear-gradient(90deg,#3d8fd1,#39b37a)' },
+      svgBox: { background: '#ffffff', borderRadius: 8, overflow: 'hidden', minHeight: 40 },
+      item: { borderLeft: `3px solid ${GH.line}`, paddingLeft: 8, marginBottom: 6, lineHeight: 1.45 },
+      err: { color: '#ff7b72', whiteSpace: 'pre-wrap' },
+      chip: { display: 'inline-flex', alignItems: 'center', gap: 5, border: `1px solid ${GH.line}`, borderRadius: 999, padding: '2px 8px', fontSize: 10.5, background: GH.bg },
+      slider: { width: '100%', accentColor: GH.accent },
+      dragRow: { display: 'flex', alignItems: 'center', gap: 6, border: `1px solid ${GH.line}`, background: GH.bg, borderRadius: 6, padding: '4px 7px', marginBottom: 4, cursor: 'grab', fontSize: 11 },
+      lane: { border: `1px solid ${GH.line}`, borderRadius: 8, padding: 8, background: GH.bg },
+      bar: { height: 8, background: GH.lineSoft, borderRadius: 999, overflow: 'hidden' },
+      barFill: { height: '100%', background: `linear-gradient(90deg,${GH.accent},${GH.green})` },
       table: { width: '100%', borderCollapse: 'collapse', fontSize: 10.5 },
-      th: { textAlign: 'left', opacity: 0.6, fontWeight: 500, padding: '3px 5px', borderBottom: '1px solid #333' },
-      td: { padding: '3px 5px', borderBottom: '1px solid #242424' },
+      th: { textAlign: 'left', color: GH.dim, fontWeight: 500, padding: '3px 5px', borderBottom: `1px solid ${GH.line}` },
+      td: { padding: '3px 5px', borderBottom: `1px solid ${GH.lineSoft}`, color: GH.text },
+      // ---- 贡献热力图 ----
+      heat: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' },
+      heatMain: { flex: '1 1 520px', minWidth: 300, display: 'flex', flexDirection: 'column', gap: 6 },
+      heatScroll: { overflowX: 'auto', paddingBottom: 2 },
+      heatBody: { display: 'flex', gap: 3, alignItems: 'flex-start', minWidth: 'max-content' },
+      weekCol: { display: 'flex', flexDirection: 'column', gap: 3 },
+      monthRow: { display: 'flex', gap: 3, alignItems: 'flex-end', height: 14, paddingLeft: 25, minWidth: 'max-content' },
+      monthCell: { fontSize: 9.5, color: GH.dim, whiteSpace: 'nowrap' },
+      weekdayLabel: { width: 22, height: 12, lineHeight: '12px', fontSize: 9, color: GH.dim, textAlign: 'left' },
+      legend: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: GH.dim },
+      heatCell: { boxSizing: 'border-box', borderRadius: 2 },
+      recent: { flex: '1 1 280px', minWidth: 240, maxHeight: 268, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 4 },
+      recentRow: { border: `1px solid ${GH.line}`, borderRadius: 6, padding: '5px 7px', background: GH.bg, display: 'flex', flexDirection: 'column', gap: 2 },
+      tip: { position: 'fixed', zIndex: 99, maxWidth: 300, padding: '6px 8px', background: GH.card, border: `1px solid ${GH.line}`, borderRadius: 6, boxShadow: '0 8px 24px rgba(1,4,9,0.65)', fontSize: 10.5, color: GH.text, whiteSpace: 'pre-line', pointerEvents: 'none' },
     }
 
     const DEFAULT_POLICY = {
@@ -90,6 +128,253 @@ window.__ModuleLoader__.load({
       analog: '模拟', gpio: 'GPIO', high_speed: '高速', digital: '数字', io: 'IO',
     }
     const PLACE_LABEL = { power: '电源/功率', high_speed: '高速', analog: '模拟', digital: '数字', io: 'IO/连接器' }
+
+    // ==================================================================
+    // 纯函数：热力图 / 色阶 / tooltip / 日期。提到 factory 顶层便于测试，
+    // factory 末尾再挂到 window.__pcbForgePanel（见文件尾部），node 侧可读。
+    // 约定与 docs/INTEGRATION-1.6.0.md §3.7 一致：
+    //   activity = { days:[{date,count,level,kinds}], total, streak:{current,longest}, recent }
+    // ==================================================================
+    const LEVEL_COLORS = ['#161b22', '#0e4429', '#006d32', '#26a641', '#39d353']
+    // 预生成「5 级 × 3 态」格子样式（182 格共享 15 个对象，不给每格新建 style）。
+    const HEAT_CELL_BASE = { boxSizing: 'border-box', borderRadius: 2, width: 12, height: 12, cursor: 'pointer' }
+    const HEAT_CELL_STYLES = LEVEL_COLORS.map((background) => ({
+      normal: { ...HEAT_CELL_BASE, background: background, border: `1px solid ${GH.lineSoft}` },
+      today: { ...HEAT_CELL_BASE, background: background, border: `1px solid ${GH.dim}` },
+      selected: { ...HEAT_CELL_BASE, background: background, border: `1px solid ${GH.title}` },
+    }))
+    const HEAT_EMPTY_CELL = { width: 12, height: 12 }
+    const KIND_ORDER = ['gate', 'drc', 'place', 'route', 'review', 'export']
+    const KIND_LABELS = { gate: '门控', drc: 'DRC', place: '布局', route: '布线', review: '评审', export: '导出' }
+    const KIND_COLORS = { gate: '#58a6ff', drc: '#f85149', place: '#3fb950', route: '#bc8cff', review: '#d29922', export: '#39c5cf' }
+    const WEEKDAY_ROWS = ['一', '二', '三', '四', '五', '六', '日']
+    const DEFAULT_WEEKS = 26
+    const MAX_WEEKS = 53
+
+    function pad2(n) {
+      return String(n).padStart(2, '0')
+    }
+
+    // 任意输入（'2026-12-07' / Date / 毫秒时间戳）→ 'YYYY-MM-DD'；坏输入返回 ''。
+    function dateKey(d) {
+      if (d == null) return ''
+      if (typeof d === 'string') {
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d.trim())
+        if (!m) return ''
+        const mo = Number(m[2])
+        const da = Number(m[3])
+        if (mo < 1 || mo > 12 || da < 1 || da > 31) return ''
+        return `${m[1]}-${m[2]}-${m[3]}`
+      }
+      let dt = null
+      if (typeof d === 'number') {
+        if (!Number.isFinite(d)) return ''
+        dt = new Date(d)
+      } else if (typeof d === 'object' && typeof d.getTime === 'function') {
+        const t = d.getTime()
+        if (typeof t !== 'number' || !Number.isFinite(t)) return ''
+        dt = new Date(t)
+      } else {
+        return ''
+      }
+      if (Number.isNaN(dt.getTime())) return ''
+      return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`
+    }
+
+    // 宽松转换为「本地当天零点」的 Date；失败返回 null。
+    function toDate(v) {
+      if (v == null) return null
+      if (typeof v === 'string') {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.trim())
+        if (!m) return null
+        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+        return Number.isNaN(dt.getTime()) ? null : dt
+      }
+      let dt = null
+      if (typeof v === 'number') {
+        if (!Number.isFinite(v)) return null
+        dt = new Date(v)
+      } else if (typeof v === 'object' && typeof v.getTime === 'function') {
+        const t = v.getTime()
+        if (typeof t !== 'number' || !Number.isFinite(t)) return null
+        dt = new Date(t)
+      } else {
+        return null
+      }
+      if (Number.isNaN(dt.getTime())) return null
+      return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate())
+    }
+
+    function addDays(base, n) {
+      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate())
+      d.setDate(d.getDate() + n)
+      return d
+    }
+
+    // 0 = 无活动；1..4 = GitHub 五级色阶（按当周窗口内最大活动数等比分档）。
+    function levelFor(count, max) {
+      const n = Number(count)
+      const m = Number(max)
+      if (!Number.isFinite(n) || n <= 0) return 0
+      if (!Number.isFinite(m) || m <= 0) return 1
+      const ratio = n / m
+      if (ratio <= 0.25) return 1
+      if (ratio <= 0.5) return 2
+      if (ratio <= 0.75) return 3
+      return 4
+    }
+
+    // 悬浮 tooltip 文案：首行「日期 · N 次活动」，次行按种类列计数（gate/drc/...）。
+    function tooltipText(day) {
+      if (!day || typeof day !== 'object') return '无活动数据'
+      const key = dateKey(day.date)
+      const count = Math.max(0, Math.floor(Number(day.count) || 0))
+      const head = `${key || '日期未知'} · ${count} 次活动`
+      const kinds = day.kinds && typeof day.kinds === 'object' ? day.kinds : null
+      if (!kinds) return head
+      const parts = []
+      const seen = new Set()
+      const pushKind = (k) => {
+        seen.add(k)
+        const v = Math.max(0, Math.floor(Number(kinds[k]) || 0))
+        if (v > 0) parts.push(`${k} ${v}`)
+      }
+      for (const k of KIND_ORDER) {
+        if (Object.prototype.hasOwnProperty.call(kinds, k)) pushKind(k)
+      }
+      for (const k of Object.keys(kinds)) {
+        if (!seen.has(k)) pushKind(k)
+      }
+      if (!parts.length) return head
+      return `${head}\n${parts.join(' · ')}`
+    }
+
+    // 事件时间（秒或毫秒时间戳）→ 当天日期键，用于「点击某天筛选最近事件」。
+    function eventDateKey(ev) {
+      if (!ev || typeof ev !== 'object') return ''
+      const direct = dateKey(ev.date)
+      if (direct) return direct
+      const n = Number(ev.ts)
+      if (!Number.isFinite(n) || n <= 0) return ''
+      return dateKey(n > 1e12 ? n : n * 1000)
+    }
+
+    function fmtClock(ts) {
+      const n = Number(ts)
+      if (!Number.isFinite(n) || n <= 0) return '--:--'
+      const d = new Date(n > 1e12 ? n : n * 1000)
+      if (Number.isNaN(d.getTime())) return '--:--'
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+    }
+
+    // 固定刻度色阶（activity.level_scale，如 [0,1,3,6,10]）：0 保持空档，
+    // 其余阈值是「达到即进一档」的下界，最多 4 档。不同工程的图因此可比。
+    function levelFromScale(count, scale) {
+      const n = Math.floor(Number(count) || 0)
+      if (n <= 0) return 0
+      const thresholds = Array.isArray(scale)
+        ? scale.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b)
+        : []
+      if (!thresholds.length) return 1
+      let level = 0
+      for (const t of thresholds) {
+        if (n >= t) level += 1
+      }
+      return Math.max(1, Math.min(4, level))
+    }
+
+    // 生成 GitHub 风格贡献网格。
+    //   days  : activity.days（坏数据/缺字段会被跳过，不抛错）
+    //   weeks : 列数（默认 26，上限 53）
+    //   today : 网格最后一天所在周的基准日（'YYYY-MM-DD' / Date / 时间戳）
+    //   scale : 可选，activity.level_scale 固定色阶；缺省按 max 等比分档
+    // 返回 { weeks:[[cell|null × 7]], monthLabels:[{index,label}], maxCount, total }
+    //   cell = { date, count, level, kinds, isToday, inRange }
+    //   未来日（今天之后）为 null，渲染成空白格。
+    function buildHeatmapGrid(days, weeks, today, scale) {
+      const want = Math.floor(Number(weeks))
+      const nWeeks = Number.isFinite(want) && want > 0 ? Math.min(MAX_WEEKS, want) : DEFAULT_WEEKS
+      const list = Array.isArray(days) ? days : []
+      const byKey = new Map()
+      for (const d of list) {
+        if (!d || typeof d !== 'object') continue
+        const k = dateKey(d.date)
+        if (!k) continue
+        const count = Math.max(0, Math.floor(Number(d.count) || 0))
+        const kinds = d.kinds && typeof d.kinds === 'object' ? d.kinds : {}
+        const prev = byKey.get(k)
+        if (prev) {
+          prev.count += count
+          for (const kk of Object.keys(kinds)) {
+            prev.kinds[kk] = Math.max(0, Math.floor(Number(prev.kinds[kk]) || 0)) + Math.max(0, Math.floor(Number(kinds[kk]) || 0))
+          }
+        } else {
+          const clean = {}
+          for (const kk of Object.keys(kinds)) clean[kk] = Math.max(0, Math.floor(Number(kinds[kk]) || 0))
+          byKey.set(k, { date: k, count, kinds: clean })
+        }
+      }
+      const base = toDate(today) || new Date()
+      const end = new Date(base.getFullYear(), base.getMonth(), base.getDate())
+      const todayKey = dateKey(end)
+      const dow = (end.getDay() + 6) % 7 // 周一 = 0 … 周日 = 6
+      const endOfWeek = addDays(end, 6 - dow) // 网格最后一列结束于本周周日
+      const start = addDays(endOfWeek, -(nWeeks * 7 - 1))
+      const grid = []
+      let maxCount = 0
+      for (let w = 0; w < nWeeks; w++) {
+        const col = []
+        for (let r = 0; r < 7; r++) {
+          const dt = addDays(start, w * 7 + r)
+          if (dt.getTime() > end.getTime()) {
+            col.push(null)
+            continue
+          }
+          const k = dateKey(dt)
+          const hit = byKey.get(k)
+          const count = hit ? hit.count : 0
+          if (count > maxCount) maxCount = count
+          col.push({
+            date: k,
+            count,
+            level: 0,
+            kinds: hit ? hit.kinds : {},
+            isToday: k === todayKey,
+            inRange: true,
+          })
+        }
+        grid.push(col)
+      }
+      const scaleArr = Array.isArray(scale)
+        ? scale.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b)
+        : []
+      let total = 0
+      for (const col of grid) {
+        for (const cell of col) {
+          if (!cell) continue
+          total += cell.count
+          cell.level = cell.count > 0 && scaleArr.length
+            ? levelFromScale(cell.count, scaleArr)
+            : levelFor(cell.count, maxCount)
+        }
+      }
+      // 月份标签：月份变化时在对应周列打标；离上一个标签太近（<3 周）就不重复打。
+      const monthLabels = []
+      let lastMonth = -1
+      let lastIndex = -100
+      for (let w = 0; w < nWeeks; w++) {
+        const first = addDays(start, w * 7)
+        const m = first.getMonth()
+        if (m !== lastMonth) {
+          lastMonth = m
+          if (w - lastIndex >= 3) {
+            monthLabels.push({ index: w, label: `${m + 1}月` })
+            lastIndex = w
+          }
+        }
+      }
+      return { weeks: grid, monthLabels, maxCount, total }
+    }
 
     async function getJson(url, opts) {
       const r = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' }, ...(opts || {}) })
@@ -169,9 +454,112 @@ window.__ModuleLoader__.load({
 
     function Empty({ title, hint, action, actionLabel }) {
       return h('div', { style: S.empty },
-        h('div', { style: { fontWeight: 600, color: '#c8c8c8' } }, title),
+        h('div', { style: { fontWeight: 600, color: GH.title } }, title),
         hint ? h('div', { style: { fontSize: 11 } }, hint) : null,
         action ? h('button', { style: S.btnPri, onClick: action }, actionLabel || '运行') : null)
+    }
+
+    // 首屏：GitHub 贡献样式活动热力图（7 行 × 26 周 + 悬浮 tooltip + 点击筛选最近事件）。
+    // 数据只来自 state.activity（契约 §3.7）；缺字段 / 空数据降级为空态，不抛错。
+    function HeatmapCard({ activity }) {
+      const act = activity && typeof activity === 'object' ? activity : {}
+      const days = Array.isArray(act.days) ? act.days : []
+      const recent = Array.isArray(act.recent) ? act.recent : []
+      const range = act.range && typeof act.range === 'object' ? act.range : {}
+      // 服务端窗口：range.end 是窗口最后一天（今天），range.weeks 通常 26；
+      // 末列固定在 end 所在周，今天之后的格子留空 —— 不假设 days.length == 7×weeks。
+      const weeksCount = Number.isFinite(Number(range.weeks)) && Number(range.weeks) > 0
+        ? Math.floor(Number(range.weeks))
+        : DEFAULT_WEEKS
+      const grid = buildHeatmapGrid(days, weeksCount, range.end || new Date(), act.level_scale)
+      const [selected, setSelected] = useState('')
+      const [hover, setHover] = useState(null)
+      const total = Number.isFinite(Number(act.total)) ? Number(act.total) : grid.total
+      const max = Number.isFinite(Number(act.max_count)) && Number(act.max_count) > 0
+        ? Math.max(Number(act.max_count), grid.maxCount)
+        : grid.maxCount
+      const streak = act.streak && typeof act.streak === 'object' ? act.streak : {}
+      const currentStreak = Math.max(0, Math.floor(Number(streak.current) || 0))
+      const longestStreak = Math.max(0, Math.floor(Number(streak.longest) || 0))
+      const activeDays = Math.max(0, Math.floor(Number(act.active_days) || 0))
+      const dayMap = new Map()
+      for (const d of days) {
+        const k = dateKey(d && d.date)
+        if (k) dayMap.set(k, d)
+      }
+      const sel = selected ? dayMap.get(selected) : null
+      const selCount = sel ? Math.max(0, Math.floor(Number(sel.count) || 0)) : 0
+      const filtered = selected ? recent.filter((ev) => eventDateKey(ev) === selected) : recent
+      // 冷启动：新工程 journal 为空时 days=[]、total=0 —— 网格照画，但必须给空态文案。
+      const hasData = grid.total > 0 || recent.length > 0
+      const errorText = typeof act.error === 'string' && act.error.trim() ? act.error.trim() : ''
+      const labelAt = new Map(grid.monthLabels.map((m) => [m.index, m.label]))
+      const styleFor = (cell) => {
+        const lv = Math.max(0, Math.min(4, Math.floor(Number(cell.level) || 0)))
+        const state = selected === cell.date ? 'selected' : (cell.isToday ? 'today' : 'normal')
+        return HEAT_CELL_STYLES[lv][state]
+      }
+      return h('div', { style: S.sec },
+        h('div', { style: S.secT },
+          h('span', null, '活动热力图'),
+          h('span', { style: S.mono }, `近 ${weeksCount} 周 · 总 ${total} 次活动 · 当前连续 ${currentStreak} 天 · 最长连续 ${longestStreak} 天`)),
+        errorText ? h('div', { style: { ...S.muted, fontSize: 11, color: GH.orange } }, `活动数据不可用：${errorText}`) : null,
+        hasData ? null : h('div', { style: { ...S.muted, fontSize: 11 } }, '还没有活动记录，画完第一块板就会长草。跑一次 pcb_* 工具后，这里会自动出现方格。'),
+        h('div', { style: S.heat },
+          h('div', { style: S.heatMain },
+            h('div', { style: S.heatScroll },
+              h('div', { style: S.monthRow }, grid.weeks.map((col, wi) => h('div', {
+                key: wi, style: { width: 12, flex: '0 0 12px' },
+              }, labelAt.has(wi) ? h('span', { style: S.monthCell }, labelAt.get(wi)) : null))),
+              h('div', { style: S.heatBody },
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                  WEEKDAY_ROWS.map((label, ri) => h('div', { key: ri, style: S.weekdayLabel }, ri % 2 === 0 ? label : ''))),
+                grid.weeks.map((col, wi) => h('div', { key: wi, style: S.weekCol }, col.map((cell, ri) => {
+                  if (!cell) return h('div', { key: ri, style: HEAT_EMPTY_CELL })
+                  const isSel = selected === cell.date
+                  return h('div', {
+                    key: ri,
+                    title: tooltipText(cell),
+                    onClick: () => setSelected(isSel ? '' : cell.date),
+                    onMouseEnter: (e) => setHover({ cell: cell, x: e.clientX, y: e.clientY }),
+                    onMouseLeave: () => setHover(null),
+                    style: styleFor(cell),
+                  })
+                }))))),
+            h('div', { style: { ...S.legend, marginTop: 2 } },
+              h('span', null, '少'),
+              LEVEL_COLORS.map((c, i) => h('span', {
+                key: i,
+                style: { display: 'inline-block', width: 12, height: 12, borderRadius: 2, background: c, border: `1px solid ${i === 0 ? GH.line : 'transparent'}` },
+              })),
+              h('span', null, '多'),
+              h('span', { style: S.mono }, `总活动 ${total}`),
+              activeDays > 0 ? h('span', { style: S.mono }, `活跃 ${activeDays} 天`) : null,
+              h('span', { style: S.mono }, `当前连续 ${currentStreak} 天`),
+              h('span', { style: S.mono }, `最长连续 ${longestStreak} 天`),
+              max > 0 ? h('span', { style: S.mono }, `单日峰值 ${max}`) : null)),
+          h('div', { style: S.recent },
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
+              h('b', { style: { fontSize: 11.5, color: GH.title } }, '最近事件'),
+              selected ? h('button', { style: { ...S.btn, padding: '1px 8px' }, onClick: () => setSelected('') }, '看全部') : null),
+            selected
+              ? h('div', { style: { ...S.mono, color: GH.text } }, `${selected} · ${selCount} 次活动`)
+              : h('div', { style: S.muted }, '点热力图里的某一天，可筛选当天事件'),
+            filtered.length === 0
+              ? h('div', { style: S.muted }, selected
+                ? (selCount > 0 ? `当天 ${selCount} 次活动；事件明细只保留最近记录` : '这一天没有事件记录')
+                : '还没有事件记录（跑一次 pcb_* 工具后出现）')
+              : filtered.slice(0, 40).map((ev, i) => {
+                const kind = ev && ev.kind ? ev.kind : 'event'
+                const color = KIND_COLORS[kind] || GH.dim
+                return h('div', { key: i, style: S.recentRow },
+                  h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                    h('span', { style: S.mono }, fmtClock(ev && ev.ts)),
+                    h('span', { style: { ...S.chip, color: color, borderColor: color } }, KIND_LABELS[kind] || kind),
+                    h('span', { style: { flex: '1 1 120px', minWidth: 0, color: GH.text } }, String((ev && (ev.label || ev.title)) || '未命名事件'))),
+                  ev && ev.ref ? h('div', { style: S.mono }, String(ev.ref)) : null)
+              }))),
+        hover ? h('div', { style: { ...S.tip, left: `${Math.round(hover.x) + 14}px`, top: `${Math.round(hover.y) + 14}px` } }, tooltipText(hover.cell)) : null)
     }
 
     function LayoutAudit({ audit, p }) {
@@ -203,14 +591,14 @@ window.__ModuleLoader__.load({
       const s = stats || {}
       const c = (drc && drc.counts) || {}
       const cells = [
-        ['器件', s.footprints, '#3d8fd1'],
-        ['网络', s.nets, '#3d8fd1'],
-        ['走线', s.tracks, '#39b37a'],
-        ['过孔', s.vias, '#39b37a'],
-        ['DRC err', c.error ?? '—', (c.error ?? 0) > 0 ? C.fail : '#39b37a'],
-        ['DRC warn', c.warn ?? '—', (c.warn ?? 0) > 0 ? C.blocked : '#39b37a'],
+        ['器件', s.footprints, GH.accent],
+        ['网络', s.nets, GH.accent],
+        ['走线', s.tracks, GH.green],
+        ['过孔', s.vias, GH.green],
+        ['DRC err', c.error ?? '—', (c.error ?? 0) > 0 ? C.fail : GH.green],
+        ['DRC warn', c.warn ?? '—', (c.warn ?? 0) > 0 ? C.blocked : GH.green],
       ]
-      if (route && route.nets_total) cells.push(['布通率', `${route.nets_routed ?? 0}/${route.nets_total}`, '#b07ad8'])
+      if (route && route.nets_total) cells.push(['布通率', `${route.nets_routed ?? 0}/${route.nets_total}`, GH.purple])
       return h('div', { style: S.card }, cells.map(([k, v, color]) =>
         h('div', { key: k, style: { ...S.metric, borderTop: `2px solid ${color}` } },
           h('div', { style: S.metT }, k),
@@ -340,7 +728,7 @@ window.__ModuleLoader__.load({
         onDragOver: (e) => e.preventDefault(),
         onDrop: (e) => { e.preventDefault(); if (drag !== null) move(drag, i); setDrag(null) },
         onDragEnd: () => setDrag(null),
-        style: { ...S.dragRow, borderColor: drag === i ? accent : '#333' },
+        style: { ...S.dragRow, borderColor: drag === i ? accent : GH.line },
       },
         h('span', { style: { ...S.mono, width: 16, opacity: 0.5 } }, `${i + 1}`),
         h('span', { style: { flex: 1 } }, labels[id] || id),
@@ -363,23 +751,23 @@ window.__ModuleLoader__.load({
         return [cx + rr * Math.cos(ang), cy + rr * Math.sin(ang)]
       }
       const polygon = axes.map((k, i) => pt(i, Number(weights?.[k] ?? 0)).join(',')).join(' ')
-      return h('svg', { width: '100%', viewBox: `0 0 ${w} ${hgt}`, style: { background: '#fff', borderRadius: 8 } },
-        h('rect', { width: w, height: hgt, fill: '#fff' }),
-        h('text', { x: 12, y: 18, fontSize: 12, fontWeight: 700, fill: '#222' }, '策略雷达（拖动滑条即时变化）'),
+      return h('svg', { width: '100%', viewBox: `0 0 ${w} ${hgt}`, style: { background: GH.bg, borderRadius: 8 } },
+        h('rect', { width: w, height: hgt, fill: GH.bg }),
+        h('text', { x: 12, y: 18, fontSize: 12, fontWeight: 700, fill: GH.title }, '策略雷达（拖动滑条即时变化）'),
         [0.25, 0.5, 0.75, 1].map((ring) => h('polygon', {
           key: ring,
           points: axes.map((_, i) => pt(i, ring * 10).join(',')).join(' '),
-          fill: 'none', stroke: '#dfe3e6', strokeWidth: 1,
+          fill: 'none', stroke: GH.line, strokeWidth: 1,
         })),
         axes.map((k, i) => {
           const [x, y] = pt(i, 10)
           const [lx, ly] = pt(i, 12.2)
           return h('g', { key: k },
-            h('line', { x1: cx, y1: cy, x2: x, y2: y, stroke: '#e6e9eb' }),
-            h('text', { x: lx, y: ly + 3, fontSize: 10, fill: '#333', textAnchor: lx > cx + 8 ? 'start' : (lx < cx - 8 ? 'end' : 'middle') },
+            h('line', { x1: cx, y1: cy, x2: x, y2: y, stroke: GH.lineSoft }),
+            h('text', { x: lx, y: ly + 3, fontSize: 10, fill: GH.text, textAnchor: lx > cx + 8 ? 'start' : (lx < cx - 8 ? 'end' : 'middle') },
               `${axes[i]} ${Number(weights?.[k] ?? 0).toFixed(1)}`))
         }),
-        h('polygon', { points: polygon, fill: '#1b5e9e', fillOpacity: 0.22, stroke: '#1b5e9e', strokeWidth: 1.8 }))
+        h('polygon', { points: polygon, fill: GH.accent, fillOpacity: 0.2, stroke: GH.accent, strokeWidth: 1.8 }))
     }
 
     function Slider({ label, value, onChange, hint }) {
@@ -439,7 +827,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 } },
               METHODS.map(([k, name, hint]) => h('label', {
                 key: k,
-                style: { ...S.lane, display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer', borderColor: methods.has(k) ? '#2f7d55' : '#303030' },
+                style: { ...S.lane, display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer', borderColor: methods.has(k) ? GH.green : GH.line },
                 title: hint,
               },
                 h('input', { type: 'checkbox', checked: methods.has(k), onChange: () => toggle(k), style: { marginTop: 2 } }),
@@ -462,7 +850,7 @@ window.__ModuleLoader__.load({
             h('div', { style: S.muted }, '类别车道：越靠前越先布；同车道内按 priority 分数'),
             h(ReorderList, {
               items: draft.order?.nets || DEFAULT_POLICY.order.nets,
-              labels: CAT_LABEL, accent: '#3d8fd1',
+              labels: CAT_LABEL, accent: GH.accent,
               onChange: (next) => patch((d) => { d.order = { ...(d.order || {}), nets: next } }),
             }))),
         h('div', { style: S.sec },
@@ -470,7 +858,7 @@ window.__ModuleLoader__.load({
           h('div', { style: S.muted }, 'place 时先放靠前类别；连接器由贴边步骤单独处理'),
           h('div', { style: { maxWidth: 520 } }, h(ReorderList, {
             items: draft.order?.place || DEFAULT_POLICY.order.place,
-            labels: PLACE_LABEL, accent: '#39b37a',
+            labels: PLACE_LABEL, accent: GH.green,
             onChange: (next) => patch((d) => { d.order = { ...(d.order || {}), place: next } }),
           }))),
         h('div', { style: S.row },
@@ -619,7 +1007,7 @@ window.__ModuleLoader__.load({
         h('div', { style: S.secT },
           h('span', null, `器件明细 ${hit.length}/${all.length}`),
           h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索位号/值/封装/MPN',
-            style: { background: '#101010', color: 'inherit', border: '1px solid #333', borderRadius: 6, padding: '3px 7px', fontSize: 11, width: 190 } })),
+            style: { background: GH.bg, color: 'inherit', border: `1px solid ${GH.line}`, borderRadius: 6, padding: '3px 7px', fontSize: 11, width: 190 } })),
         h('div', { style: { maxHeight: 430, overflow: 'auto' } },
           h('table', { style: S.table },
             h('thead', null, h('tr', null, ['位号', '值', '封装', 'MPN', 'X', 'Y', '角度', '锁'].map((x) => h('th', { key: x, style: S.th }, x)))),
@@ -631,7 +1019,7 @@ window.__ModuleLoader__.load({
               h('td', { style: { ...S.td, ...S.mono } }, f.x ?? ''),
               h('td', { style: { ...S.td, ...S.mono } }, f.y ?? ''),
               h('td', { style: { ...S.td, ...S.mono } }, f.angle ?? ''),
-              h('td', { style: { ...S.td, color: f.locked ? C.blocked : C.muted } }, f.locked ? '锁' : '')))))))
+              h('td', { style: { ...S.td, color: f.locked ? C.blocked : GH.dim } }, f.locked ? '锁' : '')))))))
     }
 
     function RoutePanel({ state, p }) {
@@ -686,29 +1074,48 @@ window.__ModuleLoader__.load({
       const views = [['front', '顶面'], ['back', '底面'], ['composite', '合成']]
       const drcCount = s.drc?.counts?.error ?? s.drc?.counts?.warn ?? 0
       const counts = { drc: drcCount || '' }
+      // 契约 §3.7：活动数据在 state.activity；同时兼容 Lead 可能追加的 state.heatmap 字段。
+      const activity = s.activity && typeof s.activity === 'object'
+        ? s.activity
+        : (s.heatmap && typeof s.heatmap === 'object' ? s.heatmap : null)
+      const routeRunning = !!(s.route_progress && s.route_progress.running)
       return h('div', { style: S.root },
         h('div', { style: S.hdr },
-          h('div', null,
+          h('div', { style: { minWidth: 0 } },
             h('div', { style: S.title }, 'PCB Forge'),
             h('div', { style: S.sub }, `${s.project || 'PCB'} · 阶段 ${s.phase || '?'} · ${size}${sizeNote} · ${(s.footprints || []).length} 器件`),
-            h('div', { style: S.mono }, s.root || '')),
+            h('div', { style: { ...S.mono, wordBreak: 'break-all' } }, s.root || '')),
           h('div', { style: S.row },
             h('button', { style: S.btn, onClick: () => void p.load(), disabled: !!p.busy }, '刷新'),
             h('button', { style: S.btn, onClick: () => void p.run('render'), disabled: !!p.busy }, p.busy === 'render' ? '渲染中…' : '跑渲染'),
             h('button', { style: S.btn, onClick: () => void p.run('drc'), disabled: !!p.busy }, p.busy === 'drc' ? 'DRC 中…' : '跑 DRC'),
+            h('button', {
+              style: S.btnDanger,
+              disabled: !(routeRunning || p.busy),
+              title: '写取消哨兵，引擎在 A* 检查点/网络边界停下',
+              onClick: () => void p.cancel(),
+            }, '停止'),
             h('button', { style: S.btnPri, onClick: () => { if (window.confirm('让嘉立创自动布局并 45° 自动布线？')) void p.run('eda-jlc-auto', { yes: true }) }, disabled: !!p.busy }, p.busy === 'eda-jlc-auto' ? 'JLC 布线中…' : 'JLC 45°布线'))),
-        h(Tabs, { tab, setTab, counts }),
         h(Progress, { state: s, p }),
-        tab === 'overview' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-          h('div', { style: S.row }, views.map(([v, label]) =>
-            h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label))),
-          h(BoardView, { state: s, p }),
+        h(HeatmapCard, { activity }),
+        h(Tabs, { tab, setTab, counts }),
+        tab === 'overview' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
           h(Metrics, { stats: s.stats, drc: s.drc, route: s.route_last }),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT },
+              h('span', null, 'P0–P9 门控'),
+              h('span', { style: S.mono }, (s.failing_gates || []).length ? `卡点 ${(s.failing_gates || []).join('、')}` : '全部通过 / 未开始')),
+            h(Gates, { gates: s.gates })),
+          h('div', { style: S.sec },
+            h('div', { style: S.secT },
+              h('span', null, '板图渲染（三视图）'),
+              h('div', { style: S.row }, views.map(([v, label]) =>
+                h('button', { key: v, style: p.view === v ? S.tabOn : S.tab, onClick: () => p.setView(v) }, label)))),
+            h(BoardView, { state: s, p })),
           h(JlcCard, { jlc: s.jlc, p }),
           h(DesignAudit, { audit: s.design_audit }),
           h(LayoutAudit, { audit: s.layout_audit, p }),
-          h('div', { style: S.sec }, h('div', { style: S.secT }, 'P0–P9 门控'), h(Gates, { gates: s.gates })),
-          h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划'), h(Svg, { html: s.graphs?.gates?.svg }))) : null,
+          h('div', { style: S.sec }, h('div', { style: S.secT }, '阶段规划图'), h(Svg, { html: s.graphs?.gates?.svg }))) : null,
         tab === 'jlc' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
           h(JlcCard, { jlc: s.jlc, p }),
           h(ExtensionsCard, { jlc: s.jlc }),
@@ -730,7 +1137,7 @@ window.__ModuleLoader__.load({
               h('tbody', null, (s.policy_queue || []).slice(0, 14).map((r) => h('tr', { key: r.net },
                 h('td', { style: { ...S.td, ...S.mono } }, r.rank),
                 h('td', { style: S.td }, r.net),
-                h('td', { style: { ...S.td, color: '#b9c' } }, CAT_LABEL[r.category] || r.category),
+                h('td', { style: { ...S.td, color: GH.purple } }, CAT_LABEL[r.category] || r.category),
                 h('td', { style: { ...S.td, ...S.mono } }, Number(r.priority).toFixed(2)),
                 h('td', { style: { ...S.td, ...S.mono } }, `${r.features?.est_length_mm ?? '?'} mm`),
                 h('td', { style: { ...S.td, ...S.mono } }, r.features?.via ?? '?'))))))) : null,
@@ -739,13 +1146,19 @@ window.__ModuleLoader__.load({
           h('div', { style: S.sec },
             h('div', { style: S.secT }, '摆放顺序（策略生效后）'),
             h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-              (s.policy?.order?.place || []).map((cat) => h('span', { key: cat, style: { ...S.chip, borderColor: '#3d8fd1' } },
+              (s.policy?.order?.place || []).map((cat) => h('span', { key: cat, style: { ...S.chip, borderColor: GH.accent } },
                 `${PLACE_LABEL[cat] || cat}`))))) : null,
         tab === 'drc' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
           h('div', { style: S.sec }, h('div', { style: S.secT }, 'DRC 热力分布'), h(Svg, { html: s.graphs?.heatmap?.svg })),
           h(Findings, { drc: s.drc, p })) : null,
         tab === 'policy' ? h(PolicyEditor, { state: s, p }) : null,
         tab === 'actions' ? h(Actions, { actions: s.actions }) : null)
+    }
+
+    // 纯函数出口：tests/panel.test.mjs 用 node:vm 执行 factory 后从这里取函数。
+    // 浏览器里同样可用（调试/手动验证），挂载失败不影响面板本身。
+    if (typeof window !== 'undefined') {
+      window.__pcbForgePanel = { buildHeatmapGrid, levelFor, tooltipText, dateKey }
     }
 
     function PcbIcon() {

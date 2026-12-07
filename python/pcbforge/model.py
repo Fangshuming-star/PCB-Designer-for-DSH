@@ -640,6 +640,9 @@ class Board:
     rules: dict[str, Any] = field(default_factory=dict)
     route: dict[str, Any] = field(default_factory=dict)      # route.policy / 上次布线统计
     meta: dict[str, Any] = field(default_factory=dict)
+    # 1.6.0：可解释功能分区结果（`pcbforge modules --apply` 写入）。
+    # 为空时**不写进 board.json**，保证旧工程的序列化结果逐字节不变。
+    modules: list[dict[str, Any]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     # ---- 基本属性 ---------------------------------------------------------
@@ -733,6 +736,7 @@ class Board:
             "rules": self.rules,
             **({"route": self.route} if self.route else {}),
             "meta": self.meta,
+            **({"modules": self.modules} if self.modules else {}),
         }
         if self.problems:
             d["problems"] = list(self.problems)
@@ -763,6 +767,7 @@ class Board:
             rules=dict(d.get("rules") or {}),
             route=dict(d.get("route") or {}),
             meta=dict(d.get("meta") or {}),
+            modules=list(d.get("modules") or []),
             problems=list(d.get("problems") or []),
         )
         if lib is not None:

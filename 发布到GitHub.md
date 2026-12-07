@@ -13,7 +13,7 @@ README/README_en、LICENSE、CHANGELOG、CONTRIBUTING、CI 全在。
 
 ```powershell
 cd "C:\Users\方丛治\Desktop\自动绘制PCB\pcb-forge-dsh"
-python -m unittest discover -s python/tests    # 121 项
+cd python && python3 -m unittest discover -s tests    # 296 项
 node tests/plugin.test.mjs                     # 插件 JS（直接跑，绕开沙箱 spawn 限制）
 node scripts/check.mjs                         # 包结构/文案/图标/引擎
 npm pack --pack-destination dist               # 产物 dist/dsh-pcb-forge-1.4.0.tgz

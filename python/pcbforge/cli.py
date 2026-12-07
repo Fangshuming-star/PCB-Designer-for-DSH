@@ -14,14 +14,92 @@ import os
 import sys
 from typing import Any
 
-from . import (design_audit, dfm, drc, edit as edit_mod, emit_easyeda, emit_gerber, emit_kicad, footprints, geom, model,
-               netlist, place, policy, pour, render, report, review, route, rules, stackup,
-               team as team_mod, util, yamlish)
+# 导入策略（1.6.0 提效）
+# ----------------------
+# 顶层只留「每次调用都要、且很轻」的模块（util / project）。
+# 其余按子命令在 `main()` 里用 `_need()` **延迟导入**并注入本模块命名空间——
+# 这样 `python -m pcbforge status` 不必为 route/team/eda 这些重模块付导入税。
+# 本机实测：29 个模块一次性 import ≈180ms（热缓存）/ 900ms（FUSE 冷缓存），
+# 而 status/gate/journal/phase 这类命令一个重模块都不需要。
+from . import util
 from .project import PHASES, Project, create_project
-from .rulebook import get_rulebook
+
+# 延迟加载的模块：（本模块里的属性名 → 真实模块名）
+_ALIAS = {"edit_mod": "edit", "team_mod": "team"}
+_LAZY_MODULES = (
+    "design_audit", "dfm", "drc", "edit_mod", "emit_easyeda", "emit_gerber",
+    "emit_kicad", "footprints", "geom", "model", "netlist", "place", "policy",
+    "pour", "render", "report", "review", "route", "rules", "stackup", "team_mod",
+    "plan", "rulebook",
+)
+_ALL_MODULES = tuple(_LAZY_MODULES)
+
+# 每个子命令**直接**用到的模块（AST 静态分析得出）。没列的按全量加载，宁可慢也不错。
+_COMMAND_MODULES: dict[str, tuple[str, ...]] = {
+    "init": (), "plan": ("plan",), "select": (), "datasheet": (),
+    "netlist": ("netlist",),
+    "board": ("model", "netlist", "place", "stackup", "geom"),
+    "place": ("place", "policy", "design_audit", "model"),
+    "route": ("route", "drc", "policy"),
+    "policy": ("policy",),
+    "pour": ("pour",),
+    "render": ("render",),
+    "drc": ("drc", "dfm", "netlist", "report", "design_audit"),
+    "export": ("emit_kicad", "emit_gerber", "emit_easyeda", "dfm"),
+    "review": ("review",),
+    "edit": ("edit_mod",),
+    "report": ("report",),
+    "version": ("stackup",),
+    "panel": ("drc", "design_audit", "team_mod"),
+    "rulebook": ("rulebook",),
+    # 以下命令自身不直接引用模块名（函数内已局部 import），可以零加载
+    "gate": (), "phase": (), "journal": (), "checkpoint": (), "freeze": (),
+    "verify": (), "status": (), "graph": (), "bridge": (), "eda": (), "team": (),
+    "demo": (), "mcp": (),
+    # 1.6.0 新命令：实现在各自模块里，cli 只做转发（`_lazy_cmd`），这里零加载
+    "ir": (), "modules": (), "floorplan": (), "intra": (), "reuse": (),
+    "metrics": (), "edacli": (), "activity": (),
+}
 
 
-def _rule_set(proj: Project) -> rules.RuleSet:
+def _need(*names: str):
+    """按需导入模块并注入本模块全局命名空间，返回第一个（方便 `x = _need("x")`）。
+
+    幂等：已加载的模块不会重复 import。用属性名寻址，`edit_mod`/`team_mod`
+    这类别名会映射回真实模块名。
+    """
+    import importlib
+
+    first = None
+    for name in names:
+        if name not in globals():
+            globals()[name] = importlib.import_module(
+                "." + _ALIAS.get(name, name), __package__)
+        if first is None:
+            first = globals()[name]
+    return first
+
+
+def _lazy_cmd(module: str, func: str):
+    """生成一个「调用时才 import 目标模块」的命令入口。
+
+    1.6.0 的新命令都放在独立模块里（modules/floorplan/intra/reuse/metrics/ir/edacli），
+    cli.py 只做 argparse 接线；这样既避免并行开发时改同一个文件，
+    也让 `pcbforge --help` 不必把它们的依赖全部加载进来。
+    """
+
+    def run(args):
+        import importlib
+
+        mod = importlib.import_module("." + module, __package__)
+        return int(getattr(mod, func)(args) or 0)
+
+    run.__name__ = f"lazy_{module}_{func}"
+    return run
+
+
+def _rule_set(proj: Project) -> "rules.RuleSet":
+    _need("rules")
     spec = proj.read_spec()
     fab = (spec.get("targets") or {}).get("fab") or spec.get("fab") or "jlc-2l"
     rs = rules.RuleSet.default(fab)
@@ -34,6 +112,7 @@ def _rule_set(proj: Project) -> rules.RuleSet:
 
 
 def _lib(proj: Project):
+    _need("footprints")
     lib = footprints.builtin()
     lib.load_dir(proj.path("footprints"))
     return lib
@@ -736,6 +815,18 @@ def cmd_status(args) -> int:
     return 0
 
 
+def _panel_activity(p: Project) -> dict:
+    """面板热力图数据；任何异常都退化成空态，绝不让面板整页 500。"""
+    try:
+        from . import activity as activity_mod
+
+        return activity_mod.collect(p)
+    except Exception as e:  # noqa: BLE001
+        return {"version": "0.1", "days": [], "max_count": 0, "total": 0,
+                "active_days": 0, "streak": {"current": 0, "longest": 0},
+                "recent": [], "level_scale": [], "error": str(e)}
+
+
 def cmd_panel(args) -> int:
     """插件面板的一次性聚合接口：状态 + 图形 + 策略 + 进度 + 板摘要 + 动作日志。
 
@@ -894,6 +985,7 @@ def cmd_panel(args) -> int:
                        ("ok", "partial", "nets_total", "nets_routed", "nets_failed",
                         "nets_deferred_to_pour", "tracks_added", "vias_added", "seconds",
                         "stopped_reason", "remaining")} if route_last else {},
+        "activity": _panel_activity(p),
         "files": {k: os.path.exists(p.path(k)) for k in
                   ("spec.yaml", "parts.csv", "netlist.json", "board.json",
                    "checks/drc.json", "checks/route.json", "release/SHA256-files.json")},
@@ -914,7 +1006,7 @@ def cmd_graph(args) -> int:
 
 def cmd_rulebook(args) -> int:
     p = Project(args.project)
-    rb = get_rulebook((p.meta or {}).get("rulebook_path") or None)
+    rb = _need("rulebook").get_rulebook((p.meta or {}).get("rulebook_path") or None)
     if not rb.available:
         _out({"ok": False, "error": "手册不可用：设置 project.json.rulebook_path 或环境变量 "
                                     "PCB_FORGE_RULEBOOK 指向 rulebook 目录"})
@@ -1112,9 +1204,47 @@ def cmd_demo(args) -> int:
 
 def cmd_version(args) -> int:
     from . import __version__
+    _need("stackup")
     _out({"version": __version__, "python": sys.version.split()[0],
           "fab_profiles": sorted(stackup.FAB_PROFILES)})
     return 0
+
+
+def cmd_activity(args) -> int:
+    """`pcbforge activity <proj>` —— 面板热力图数据的命令行视图（不写文件，除非 --save）。"""
+    from . import activity as activity_mod
+
+    p = Project(args.project)
+    data = activity_mod.collect(p, weeks=getattr(args, "weeks", 26))
+    if getattr(args, "save", False):
+        util.write_json(p.path("checks", "activity.json"), data)
+    _out({"ok": True, "range": data["range"], "total": data["total"],
+          "active_days": data["active_days"], "max_count": data["max_count"],
+          "streak": data["streak"],
+          "top": sorted([d for d in data["days"] if d["count"]],
+                        key=lambda d: -d["count"])[:10]})
+    return 0
+
+
+_EDACLI_SUBS = ("doctor", "open", "sessions", "invoke", "validate",
+                "close", "build-sch", "build-pcb", "workflow")
+
+
+def cmd_edacli_entry(args) -> int:
+    """`edacli` 的位置参数顺序无关适配：把 first/second 归一成 `args.sub` + `args.project`。
+
+    这样 Host 侧（子命令在前）与手工 CLI（工程在前）两种写法都能用，
+    而 `edacli.py` 只需要认 `args.sub` / `args.project` 两个字段。
+    """
+    first = str(getattr(args, "first", "") or "")
+    second = str(getattr(args, "second", "") or "")
+    if first in _EDACLI_SUBS:
+        args.sub, args.project = first, second or first
+    elif second in _EDACLI_SUBS:
+        args.project, args.sub = first, second
+    else:
+        args.project, args.sub = first, "doctor"
+    return _lazy_cmd("edacli", "cmd_edacli")(args)
 
 
 def _fail(msg: str) -> int:
@@ -1296,6 +1426,91 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep-routing", dest="keep_routing", action="store_true")
     p.set_defaults(func=cmd_edit)
 
+    # ---- 1.6.0：调研→实现（设计 IR / 模块化两级布局 / 复用 / 指标 / 官方 CLI）----
+    p = sub.add_parser("ir", help="设计 IR：export / validate / diff（调研文档 §4.2）")
+    p.add_argument("project")
+    p.add_argument("sub", nargs="?", default="export",
+                   choices=["export", "validate", "diff"])
+    p.add_argument("--apply", action="store_true",
+                   help="把 modules/intent 回写到 board.json 的 meta.ir（默认只读）")
+    p.add_argument("--old", default="", help="diff 的基准 IR 文件")
+    p.add_argument("--new", default="", help="diff 的目标 IR 文件（默认 design-ir.json）")
+    p.set_defaults(func=_lazy_cmd("ir", "cmd_ir"))
+
+    p = sub.add_parser("modules", help="可解释功能分区（块 + 理由 + 置信度）")
+    p.add_argument("project")
+    p.add_argument("--max-blocks", dest="max_blocks", type=int, default=24)
+    p.add_argument("--min-size", dest="min_size", type=int, default=2)
+    p.add_argument("--explain", action="store_true", help="人读报告里逐条给出「为什么在一起」")
+    p.add_argument("--apply", action="store_true", help="写回 board.json.modules")
+    p.set_defaults(func=_lazy_cmd("modules", "cmd_modules"))
+
+    p = sub.add_parser("floorplan", help="块间 floorplan：块当宏单元摆进板框")
+    p.add_argument("project")
+    p.add_argument("--iters", type=int, default=8000)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--margin", type=float, default=0.4, help="块间距余量 mm")
+    p.add_argument("--record", action="store_true", help="记录每轮目标值（排查用）")
+    p.add_argument("--cancel-file", dest="cancel_file", default="",
+                   help="出现该文件即按当前状态落位（可中断）")
+    p.add_argument("--apply", action="store_true", help="把块坐标写到 board.json 器件")
+    p.set_defaults(func=_lazy_cmd("floorplan", "cmd_floorplan"))
+
+    p = sub.add_parser("intra", help="块内布局：常见电路模板优先，SA 兜底")
+    p.add_argument("project")
+    p.add_argument("--iters", type=int, default=4000)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=_lazy_cmd("intra", "cmd_intra"))
+
+    p = sub.add_parser("reuse", help="布局复用库：list / search / save / apply")
+    p.add_argument("project")
+    p.add_argument("sub", nargs="?", default="list",
+                   choices=["list", "search", "save", "apply"])
+    p.add_argument("--block", "-b", default="", help="块 id（save/apply 必填）")
+    p.add_argument("--query", "-q", default="", help="search 关键词（角色/器件/网络）")
+    p.add_argument("--name", default="", help="复用块的显示名（save 时用）")
+    p.add_argument("--min-score", dest="min_score", type=float, default=0.55)
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=_lazy_cmd("reuse", "cmd_reuse"))
+
+    p = sub.add_parser("metrics", help="量化指标：HPWL/面积/DRC/布线完成率 + 基线对比")
+    p.add_argument("project")
+    p.add_argument("--baseline", default="", help="基线 JSON 路径")
+    p.add_argument("--save-baseline", dest="save_baseline", action="store_true")
+    p.set_defaults(func=_lazy_cmd("metrics", "cmd_metrics"))
+
+    p = sub.add_parser("edacli", help="嘉立创EDA 官方 CLI 通道（lceda-pro / easyeda-pro）")
+    # 位置参数顺序无关：既接受 `edacli <proj> doctor`，也接受 `edacli doctor <proj>`
+    # （Host 侧工具按「子命令在前」拼参数，手工 CLI 习惯「工程在前」，两边都放行）
+    p.add_argument("first", help="工程目录或子命令（顺序随意）")
+    p.add_argument("second", nargs="?", default="")
+    p.add_argument("--exe", default="", help="指定客户端可执行文件（覆盖自动发现）")
+    p.add_argument("--fn", default="", help="invoke 的函数名（默认 run）")
+    p.add_argument("--args", dest="json_args", default="{}", help="invoke 的 JSON 参数")
+    p.add_argument("--path", default="", help="open 的 .eprj3 工程路径")
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--code", default="")
+    p.add_argument("--code-file", dest="code_file", default="")
+    p.add_argument("--stdin", action="store_true", help="从 stdin 读 JS")
+    p.add_argument("--timeout", type=int, default=60000)
+    p.add_argument("--file", default="", help="validate 的设计文件")
+    p.add_argument("--session", default="")
+    p.add_argument("--destroy", action="store_true")
+    p.add_argument("--mode", default="api",
+                   help="build-pcb 写入方式 api|file；workflow 场景可用 schematic|pcb|both")
+    p.add_argument("--io-mode", dest="io_mode", default="api",
+                   help="同 --mode 的显式别名（api|file）")
+    p.add_argument("--yes", action="store_true",
+                   help="真的执行客户端（默认 dry-run，只生成脚本与证据）")
+    p.set_defaults(func=cmd_edacli_entry)
+
+    p = sub.add_parser("activity", help="活动热力图数据（面板专用，调试时可直接看）")
+    p.add_argument("project")
+    p.add_argument("--weeks", type=int, default=26)
+    p.add_argument("--save", action="store_true", help="写 checks/activity.json")
+    p.set_defaults(func=cmd_activity)
+
     p = sub.add_parser("report", help="生成报告"); p.add_argument("project")
     p.set_defaults(func=cmd_report)
 
@@ -1312,7 +1527,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
-    return int(args.func(args) or 0)
+    # 延迟加载：按子命令只 import 它需要的重模块（未知命令退回全量，宁可慢也不错）
+    cmd = str(getattr(args, "cmd", "") or "")
+    _need(*_COMMAND_MODULES.get(cmd, _ALL_MODULES))
+    try:
+        return int(args.func(args) or 0)
+    except Exception as e:  # noqa: BLE001
+        # 这个 CLI 是 Host 工具的后端：任何未捕获异常都必须以结构化 JSON + 非零码返回，
+        # 否则 Host 侧只能看到一个 traceback 字符串，模型无从修复。traceback 仍打到 stderr。
+        import traceback
+
+        traceback.print_exc()
+        _out({"ok": False, "error": {"code": "UNCAUGHT", "message": f"{type(e).__name__}: {e}",
+                                     "command": cmd}})
+        return 1
 
 
 if __name__ == "__main__":

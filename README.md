@@ -1,8 +1,9 @@
 # PCB Forge for DeepSeek Harness
 
-> 在 DSH 里真正画 PCB 的插件：网表 → 自动布局 → A* 布线（策略可编排）→ 铺铜 → DRC/DFM → Gerber/KiCad/嘉立创导出 → 三评审 → 冻结出图。
-> 21 个 `pcb_*` 工具 + `pcb-forge` 技能 + 随包分发的 Python 引擎，**本地运行、不联网、不依赖 KiCad/嘉立创客户端**。
-> 图形化工作台：门控图 / 网络拓扑 / 器件-网络关系 / DRC 热力 / 策略雷达 / 优先级条形图（全部离线 SVG）。
+> 在 DSH 里真正画 PCB 的插件：网表 → 设计 IR → 可解释模块分区 → 两级布局（块间 floorplan + 块内模板）→ A* 布线（策略可编排）→ 铺铜 → DRC/DFM → 量化指标基线 → Gerber/KiCad/嘉立创导出 → 三评审 → 冻结出图。
+> **28 个** `pcb_*` 工具 + `pcb-forge` 技能 + 随包分发的 Python 引擎，**本地运行、不联网、不依赖 KiCad/嘉立创客户端**；
+> 需要驱动嘉立创EDA专业版时有两条官方通道（扩展 bridge / 桌面客户端内置 CLI）。
+> 图形化工作台：首屏 GitHub 风格动作热力图 + 门控图 / 网络拓扑 / 器件-网络关系 / DRC 热力 / 策略雷达 / 优先级条形图（全部离线 SVG）。
 
 [![CI](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml/badge.svg)](https://github.com/Fangshuming-star/PCB-Designer-for-DSH/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -14,7 +15,7 @@
 
 一个 **DSH 插件包（bundle）**：
 
-- **Host 插件**：`lib/index.js` 用 `ctx.tools.register()` 注册 21 个工具，用 `ctx.skills.register()` 注册技能；
+- **Host 插件**：`lib/index.js` 用 `ctx.tools.register()` 注册 28 个工具，用 `ctx.skills.register()` 注册技能；
 - **技能**：`skills/pcb-forge/SKILL.md` + 12 个角色提示词 + 4 篇流程文档；
 - **引擎**：`python/pcbforge/`（约 1 万行纯 Python），工具调用 `python -m pcbforge <cmd>` 拿 JSON。
 
@@ -25,7 +26,7 @@
 | P0/P1 | 需求 8 节 + 功能分块 + 接口闭合 | `spec.yaml`、`reports/plan.md` |
 | P2/P3 | 选型契约 + 数据手册证据 | `parts.csv`、`datasheets/manifest.json` |
 | P4/P5 | 网表导入 + 封装逐脚核对 | `netlist.json`、`reports/footprint-audit.md` |
-| P6 | 聚类→分区→货架→力导向→去耦贴片→连接器贴边 | `board.json`、`checks/place.json` |
+| P6 | 可解释分区 → 块间 floorplan → 块内模板布局（或单步严格 place）；去耦贴片、连接器贴边 | `board.json`、`checks/{modules,floorplan,intra,place}.json`、`reports/modules.md` |
 | P7 | 距离场 + A* + rip-up + 降宽 + 孔距 | `checks/route.json` |
 | — | GND 铺铜 + 缝合孔 | `checks/pour.json` |
 | P8 | 76 条 DRC/DFM + 三视图 + 三评审 | `checks/drc.json`、`renders/`、`reviews/` |
@@ -59,19 +60,39 @@ DRC 0 error、导出 KiCad + Gerber + BOM/CPL、渲染三视图、生成 SHA-256
 想自己核对引擎（不经过模型）：
 
 ```bash
-python -m unittest discover -s python/tests    # 176 项
-node --test tests/                             # 插件 JS 侧
+cd python && python3 -m unittest discover -s tests    # Python 单测（296 项）
+node --test tests/*.test.mjs                   # 插件 JS 侧
 node scripts/check.mjs                         # 打包自检
 ```
+
+> Node 24 起 `node --test tests/` 不再接受目录参数，用 `tests/*.test.mjs` 或 `npm test`。
 
 ## 工具
 
 `pcb_status` `pcb_init` `pcb_demo` `pcb_plan` `pcb_select` `pcb_netlist` `pcb_board`
-`pcb_place` `pcb_route` `pcb_pour` `pcb_drc` `pcb_render` `pcb_export` `pcb_review`
-`pcb_gate` `pcb_report` `pcb_gateway` `pcb_eda` `pcb_team` `pcb_rulebook`
+`pcb_ir` `pcb_modules` `pcb_floorplan` `pcb_intra` `pcb_reuse` `pcb_place` `pcb_metrics`
+`pcb_route` `pcb_pour` `pcb_drc` `pcb_render` `pcb_export` `pcb_review` `pcb_gate`
+`pcb_report` `pcb_team` `pcb_edit` `pcb_rulebook` `pcb_gateway` `pcb_eda` `pcb_edacli`
 
 每个工具都是**固定动作**，不提供任意 shell / 任意 Python 执行入口；超时与输出上限内建；
 失败返回 `{ ok:false, error }`，不会把异常抛给会话。
+
+### 1.6.0 新增的 7 个工具
+
+| 工具 | 作用 | 默认是否写盘 |
+|---|---|---|
+| `pcb_ir` | 设计 IR：`export` / `validate` / `diff`（`design-ir.json`，可读可 diff 的投影） | 只读（`apply` 才回写） |
+| `pcb_modules` | 可解释功能分区：块 + role + members + ports + reasons + confidence | 只读（`apply`） |
+| `pcb_floorplan` | 块间 floorplan：功能块当宏单元，输出 HPWL / 利用率 / 越界 | 只读（`apply` / `record`） |
+| `pcb_intra` | 块内布局：10 类电路模板优先 + SA 兜底 | 只读（`apply`） |
+| `pcb_reuse` | 布局复用库：`list` / `search` / `save` / `apply`（子图同构 + 属性过滤） | 只读（`save` / `apply`） |
+| `pcb_metrics` | 量化指标：HPWL / 面积 / DRC / 布线完成率 + 基线对比 | 只读（`save_baseline`） |
+| `pcb_edacli` | 嘉立创EDA专业版官方 CLI 通道（`lceda-pro` / `easyeda-pro`） | headless + dry-run（`yes`） |
+
+- `pcb_place hier=true` 等价于 `pcb_modules → pcb_floorplan → pcb_intra` 串行两级布局；**不传 `hier` 时行为与 1.5.2 完全一致**。
+- 三条宿主通道别混：`pcb_eda` / `pcb_gateway` = EDA 内扩展 + 本机 bridge；`pcb_edacli` = 桌面客户端内置 CLI（不需要扩展）。
+- 调用提速：取消禁用 `.pyc` + 首次调用后台预热 `compileall`，本机 `status` 537.8 → 251.4 ms（−53%），
+  详见 [docs/TUNING-1.6.0.md](docs/TUNING-1.6.0.md)。
 
 ## 依赖
 
@@ -86,7 +107,7 @@ node scripts/check.mjs                         # 打包自检
 ```
 dsh-pcb-forge/
 ├── plugin/index.mjs        # cordis 入口（薄壳）
-├── lib/index.js            # Host 插件：18 工具 + 技能 + 面板路由
+├── lib/index.js            # Host 插件：28 工具 + 技能 + 面板路由
 ├── client.js               # 左侧导航「PCB Forge」图形化工作台
 ├── python/pcbforge/        # 引擎（布局/布线/策略/DRC/铺铜/导出/门控/评审）
 ├── python/tests/           # 176 项 Python 单测
@@ -164,7 +185,7 @@ python -m pcbforge route <工程> --time-budget 240 --resume
 ## 贡献
 
 见 `CONTRIBUTING.md`（开发环境、跑测试、打包、发版）。提交前请跑：
-`python -m unittest discover -s python/tests`、`node --test tests/`、`node scripts/check.mjs`。
+`cd python && python3 -m unittest discover -s tests`、`node --test tests/*.test.mjs`、`node scripts/check.mjs`。
 
 ## 许可
 

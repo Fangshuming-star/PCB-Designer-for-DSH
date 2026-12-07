@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "PCB Forge",
-    "description": "在 DeepSeek Harness 里真正画 PCB：网表导入、自动布局、A* 布线（含拆线重布）、铺铜、76 条 DRC/DFM、Gerber/KiCad/嘉立创导出、视觉校验与 P0–P9 门控。",
+    "description": "在 DeepSeek Harness 里真正画 PCB：网表导入、设计 IR、可解释模块分区与两级布局、布局复用库、量化指标、A* 布线（含拆线重布）、铺铜、76 条 DRC/DFM、Gerber/KiCad/嘉立创导出、视觉校验与 P0–P9 门控，共 28 个 pcb_* 工具。",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -273,5 +273,5 @@
 ```bash
 cd pcb-forge-dsh/python
 python -m unittest tests.test_route tests.test_route_integrity -v
-python -m unittest discover -s tests -t tests -p "test_*.py"
+cd python && python3 -m unittest discover -s tests
 ```

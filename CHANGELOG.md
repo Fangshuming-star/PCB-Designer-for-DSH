@@ -4,6 +4,59 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-07
+
+### Added — 新工具面（21 → 28，新增 7 个）
+- `pcb_ir`：设计 IR（board / components / nets / modules / intent / provenance），
+  `export` / `validate` / `diff`；默认只读，`apply` 才把 modules/intent 回写 `board.json`。
+- `pcb_modules`：可解释功能分区（共享网络 + 电源域 + 命名先验融合打分，锚点固定），
+  每块带 role / members / ports / confidence / reasons，写 `checks/modules.json` + `reports/modules.md`。
+- `pcb_floorplan`：块间 floorplan（功能块当宏单元，SA + 板框/禁布/连接器贴边约束），
+  输出 HPWL / 面积利用率 / 越界清单；`record` 可进复用库候选。
+- `pcb_intra`：块内布局（10 类电路模板优先 + SA 兜底），关键间距与朝向是硬约束。
+- `pcb_reuse`：布局复用库（子图同构 + 属性过滤；`list` / `search` / `save` / `apply`，
+  apply 只写坐标且要求块内成员一一对应）。
+- `pcb_metrics`：量化指标（HPWL / 面积利用率 / DRC / 布线完成率 / 过孔 / 走线总长 + 基线对比），
+  取不到的字段返回 `null`（不臆造）。
+- `pcb_edacli`：嘉立创EDA专业版**官方 CLI** 通道（`lceda-pro` / `easyeda-pro`：`doctor` / `open` /
+  `sessions` / `invoke` / `validate` / `build-sch` / `build-pcb` / `close` / `workflow`），
+  默认 headless + dry-run，`yes` 才真正执行；与 `pcb_gateway` / `pcb_eda`（扩展 API / bridge）并列，不互相替代。
+- `pcb_place` 增加 `hier:true`（= `modules` → `floorplan` → `intra` 两级布局）；**默认行为不变**，
+  任一步失败返回该步 `{ok:false,error}` 并注明 `step`。
+- Python 侧新增命令 `ir` / `modules` / `floorplan` / `intra` / `reuse` / `metrics` / `edacli`
+  （`python -m pcbforge --help` 可见）。
+
+### Changed — 提效（本机实测 status 537.8 → 251.4 ms，−53.3%）
+- `runPcb` 不再注入 `PYTHONDONTWRITEBYTECODE=1`，允许 `.pyc` 缓存；首次调用时后台预热一次
+  `compileall`（不 await、失败静默、`PCB_FORGE_NO_WARMUP=1` 可关）。
+- `/api/pcb-forge/state` 加 60 s 内存缓存（`?refresh=1` 强刷）；
+  `/api/pcb-forge/render` 按 `(project, view, 文件 mtime)` 缓存字节。
+- `resolvePython` 增加 30 s 失败负缓存，解释器缺失时不再每次工具调用都探测。
+- Python 侧按子命令延迟导入（`import pcbforge.cli` 139.9 → 108.4 ms）。
+- 前后对比、归因与复现命令见 `docs/TUNING-1.6.0.md`。
+
+### Changed — 面板
+- 首屏改为 **GitHub 贡献样式热力图**（周列 × 星期行、5 级色阶，数据来自 `/api/pcb-forge/state`
+  的 `activity` 字段），悬浮显示日期/次数/构成，点击筛最近事件；门控条、指标卡、渲染图、
+  动作按钮能力不删。
+- 方案与接口见 `docs/UI-PLAN.md`（v1.6.0 章）。
+
+### Removed — 清理
+- `pcb_eda` 参数里重复声明的 `name` 键合并成一条（1.5.2 是历史遗留的覆盖写法）。
+- `lib/index.js` 的 `execute` 里重复的 `args ?? {}` 收敛为局部变量；文件头工具数与通道说明更新。
+- README / README_en 里过时的「21 工具」「18 工具」说明更新为 28 工具。
+
+### Docs
+- `skills/pcb-forge/SKILL.md` 升到 1.6.0：工具表补 7 行，新增五节（设计 IR / 模块化两级布局 /
+  布局复用库 / 量化指标 / 官方 CLI 通道）与「建议工作流与 P0–P9、JLC 主流程的关系」；
+  frontmatter 的 `description` / `whenToUse` 同步 28 工具与模块化/复用/量化/CLI 场景。
+- `prompts/`：`placement-engineer` / `planner` / `router` / `lead` 同步新工具与两级布局纪律。
+- 新增 `docs/TUNING-1.6.0.md`（提效记录）；`docs/UI-PLAN.md` 更新首屏热力图与缓存约定；
+  `docs/INTEGRATION-1.6.0.md` 由 Lead 维护。
+- `scripts/check.mjs`：工具数断言 28、断言 7 个新工具名与 `pcb_place.hier`、断言契约文档存在、
+  断言新命令出现在 `pcbforge --help`；技能长度下限调整到 8000 字符。
+- `package.json` 版本 1.6.0；`test` 脚本改为 `node --test tests/*.test.mjs`（Node 24 不再接受目录参数）。
+
 ## [1.5.2] — 2026-12-06
 
 ### Added — 嘉立创扩展生态接入

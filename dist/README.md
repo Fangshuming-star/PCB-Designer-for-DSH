@@ -13,7 +13,7 @@ npm pack --pack-destination dist
 打包前请先跑：
 
 ```bash
-python -m unittest discover -s python/tests    # 121 项
+cd python && python3 -m unittest discover -s tests    # 296 项
 node --test tests/                             # 插件 JS
 node scripts/check.mjs                         # 包结构/文案/图标/引擎
 ```

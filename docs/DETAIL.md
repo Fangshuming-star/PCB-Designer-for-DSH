@@ -28,7 +28,7 @@
 10. **冻结出图（P9）**：KiCad `.kicad_pcb`（嘉立创EDA 可直接导入）、原生 `.epcb`（beta）、
     Gerber RS-274X + Excellon、BOM + 贴片坐标，全部写完回读校验，并生成 SHA-256 发行清单。
 
-## 18 个工具
+## 28 个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -39,16 +39,26 @@
 | `pcb_select` | P2 选型契约 + BOM |
 | `pcb_netlist` | 导入网表（四种来源） |
 | `pcb_board` | 生成 board.json（叠层/板框/器件） |
-| `pcb_place` | 自动布局（按策略摆放顺序） |
+| `pcb_ir` | 设计 IR（export/validate/diff，可 diff 的投影） |
+| `pcb_modules` | 可解释功能分区（块 + role + reasons） |
+| `pcb_floorplan` | 块间 floorplan（宏单元 + HPWL/利用率） |
+| `pcb_intra` | 块内布局（模板优先 + SA 兜底） |
+| `pcb_reuse` | 布局复用库（list/search/save/apply） |
+| `pcb_place` | 自动布局（`hier:true` = 两级布局） |
+| `pcb_metrics` | HPWL/面积/DRC/布线完成率 + 基线对比 |
 | `pcb_route` | 自动布线（策略/分段/可续跑） |
 | `pcb_pour` | 铺铜 + 缝合孔 |
 | `pcb_drc` | DRC + DFM + 报告 |
 | `pcb_render` | 三视图渲染 + 有效性检查 |
 | `pcb_export` | KiCad / epcb / Gerber / BOM+CPL |
 | `pcb_review` | 三评审（init/merge/checklist） |
+| `pcb_team` | 多子智能体：plan / review / status |
+| `pcb_edit` | 人工微调（move/rotate/lock/unlock/list） |
 | `pcb_gate` | P0–P9 门控 |
 | `pcb_report` | 重新生成人读报告 |
-| `pcb_gateway` | 嘉立创EDA 联调前提检查 |
+| `pcb_gateway` | 嘉立创EDA 扩展 bridge 联调（前提检查） |
+| `pcb_eda` | 嘉立创EDA 扩展 API：落图 / 直画 / 截图 |
+| `pcb_edacli` | 嘉立创EDA专业版**官方 CLI** 通道（lceda-pro/easyeda-pro） |
 | `pcb_rulebook` | 手册检索/整章/签收 |
 
 所有工具只做**固定动作**，不提供任意 shell 或任意 Python 执行入口。

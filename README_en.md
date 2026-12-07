@@ -1,15 +1,18 @@
 # PCB Forge for DeepSeek Harness
 
-> A DSH plugin that actually draws PCBs: netlist → auto-placement → A* routing → copper pour →
-> DRC/DFM → Gerber/KiCad/EasyEDA export → three-reviewer sign-off → frozen release.
-> 18 `pcb_*` tools + the `pcb-forge` skill + a vendored Python engine. Runs locally, no KiCad or
-> EasyEDA client required.
+> A DSH plugin that actually draws PCBs: netlist → design IR → explainable module partitioning →
+> two-level placement (inter-block floorplan + intra-block templates) → A* routing → copper pour →
+> DRC/DFM → quantitative metrics baseline → Gerber/KiCad/EasyEDA export → three-reviewer sign-off →
+> frozen release.
+> **28** `pcb_*` tools + the `pcb-forge` skill + a vendored Python engine. Runs locally, no KiCad or
+> EasyEDA client required. Two official channels can drive EasyEDA Pro: the extension bridge and the
+> desktop client's built-in CLI.
 
 ## What it is
 
 A **DSH bundle**:
 
-- **Host plugin** (`lib/index.js`): registers 18 tools via `ctx.tools.register()` and the skill via
+- **Host plugin** (`lib/index.js`): registers 28 tools via `ctx.tools.register()` and the skill via
   `ctx.skills.register()`;
 - **Skill** (`skills/pcb-forge/`): `SKILL.md`, 12 role prompts, 4 process documents;
 - **Engine** (`python/pcbforge/`, ~10k lines of pure Python): tools shell out to
@@ -34,16 +37,35 @@ SHA-256 release manifest.
 Engine-only verification:
 
 ```bash
-python -m unittest discover -s python/tests    # 121 tests
-node --test tests/
+cd python && python3 -m unittest discover -s tests    # Python suite (296 tests)
+node --test tests/*.test.mjs                   # plugin JS side (Node 24 rejects a bare directory)
 node scripts/check.mjs
 ```
 
 ## Tools
 
 `pcb_status` `pcb_init` `pcb_demo` `pcb_plan` `pcb_select` `pcb_netlist` `pcb_board`
-`pcb_place` `pcb_route` `pcb_pour` `pcb_drc` `pcb_render` `pcb_export` `pcb_review`
-`pcb_gate` `pcb_report` `pcb_rulebook`
+`pcb_ir` `pcb_modules` `pcb_floorplan` `pcb_intra` `pcb_reuse` `pcb_place` `pcb_metrics`
+`pcb_route` `pcb_pour` `pcb_drc` `pcb_render` `pcb_export` `pcb_review` `pcb_gate`
+`pcb_report` `pcb_team` `pcb_edit` `pcb_rulebook` `pcb_gateway` `pcb_eda` `pcb_edacli`
+
+### New in 1.6.0 (7 tools)
+
+| Tool | Purpose | Writes by default? |
+|---|---|---|
+| `pcb_ir` | Design IR: `export` / `validate` / `diff` (`design-ir.json`, readable and diffable) | no (`apply`) |
+| `pcb_modules` | Explainable partitioning: blocks with role, members, ports, reasons, confidence | no (`apply`) |
+| `pcb_floorplan` | Inter-block floorplan; treats blocks as macros, reports HPWL / area use / violations | no (`apply` / `record`) |
+| `pcb_intra` | Intra-block placement: 10 circuit templates first, SA fallback | no (`apply`) |
+| `pcb_reuse` | Layout-reuse library: `list` / `search` / `save` / `apply` (subgraph matching + attribute filters) | no (`save` / `apply`) |
+| `pcb_metrics` | Quantitative metrics: HPWL / area / DRC / route completion + baseline comparison | no (`save_baseline`) |
+| `pcb_edacli` | EasyEDA Pro official CLI channel (`lceda-pro` / `easyeda-pro`) | headless + dry-run (`yes`) |
+
+- `pcb_place hier=true` runs `modules → floorplan → intra`; without `hier` behaviour is exactly 1.5.2.
+- Three host channels, do not mix them: `pcb_eda` / `pcb_gateway` = in-EDA extension + local bridge;
+  `pcb_edacli` = the desktop client's built-in CLI (no extension needed).
+- Faster calls: bytecode cache is enabled again plus a one-shot background `compileall` warmup;
+  `status` went 537.8 → 251.4 ms (−53%) on the test device, see [docs/TUNING-1.6.0.md](docs/TUNING-1.6.0.md).
 
 ## Graphical workbench
 

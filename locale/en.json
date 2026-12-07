@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "PCB Forge",
-    "description": "Draw real PCBs in DeepSeek Harness: netlist intake, auto-placement, A* routing with rip-up, ground pour, 76-rule DRC/DFM, Gerber/KiCad/EasyEDA export, visual checks and P0–P9 gates.",
+    "description": "Draw real PCBs in DeepSeek Harness: netlist intake, design IR, explainable module partitioning with two-level placement, layout-reuse library, quantitative metrics, A* routing with rip-up, ground pour, 76-rule DRC/DFM, Gerber/KiCad/EasyEDA export, visual checks and P0–P9 gates — 28 pcb_* tools.",
     "detail": "docs/DETAIL.md"
   }
 }
